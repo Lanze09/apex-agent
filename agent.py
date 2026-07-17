@@ -1,0 +1,252 @@
+"""Apex Agent — agentic Claude loop with streaming and tool dispatch.
+
+Runs the standard Claude tool-use loop:
+  1. Build messages from session history + new user turn.
+  2. Call Claude (streaming for text, non-streaming for tool rounds).
+  3. Yield SSE-formatted events to the caller.
+  4. When tool_use blocks arrive, dispatch them, add results, loop.
+  5. On end_turn, persist the assistant turn and close the stream.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime
+import json
+import logging
+from typing import AsyncGenerator
+
+import anthropic
+
+import settings as _s
+from tools import TOOL_SCHEMAS, dispatch as tool_dispatch
+
+logger = logging.getLogger(__name__)
+
+# ── Claude client ─────────────────────────────────────────────────────────────
+
+def _build_client() -> anthropic.Anthropic:
+    """Build an Anthropic client pointed at the Azure Foundry endpoint."""
+    endpoint = _s.settings.api_endpoint
+    # The SDK wants the base URL (without /messages); strip it if present.
+    base_url = endpoint.rstrip("/")
+    if base_url.endswith("/messages"):
+        base_url = base_url[: -len("/messages")]
+    # The Anthropic SDK appends "/v1/messages" itself; strip a trailing "/v1"
+    # so we don't end up calling ".../anthropic/v1/v1/messages" (404).
+    base_url = base_url.rstrip("/")
+    if base_url.endswith("/v1"):
+        base_url = base_url[: -len("/v1")]
+    if not base_url.endswith("/"):
+        base_url += "/"
+
+    # Try Foundry/Azure subclasses first (some SDK versions expose them),
+    # fall back to plain Anthropic with a custom base_url.
+    for cls_path in [
+        ("anthropic", "AnthropicFoundry"),
+        ("anthropic", "AnthropicAzure"),
+    ]:
+        try:
+            mod = __import__(cls_path[0], fromlist=[cls_path[1]])
+            cls = getattr(mod, cls_path[1])
+            logger.info("apex-agent: using %s.%s", *cls_path)
+            return cls(api_key=_s.settings.api_key, base_url=base_url)
+        except (ImportError, AttributeError):
+            continue
+
+    logger.info("apex-agent: using anthropic.Anthropic with custom base_url")
+    return anthropic.Anthropic(api_key=_s.settings.api_key, base_url=base_url)
+
+
+_client: anthropic.Anthropic | None = None
+
+
+def _get_client() -> anthropic.Anthropic:
+    global _client
+    if _client is None:
+        _client = _build_client()
+    return _client
+
+
+# ── SSE helpers ───────────────────────────────────────────────────────────────
+
+def _sanitize(obj):
+    """Recursively convert non-JSON-serializable values before any json.dumps call."""
+    if isinstance(obj, dict):
+        return {k: _sanitize(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize(v) for v in obj]
+    if isinstance(obj, (datetime.datetime, datetime.date)):
+        return obj.isoformat()
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8", errors="replace")
+    if not isinstance(obj, (str, int, float, bool, type(None))):
+        return str(obj)
+    return obj
+
+def _sse(event_type: str, data: dict) -> str:
+    return f"data: {json.dumps(_sanitize({'type': event_type, **data}))}\n\n"
+
+
+# ── Agentic loop ──────────────────────────────────────────────────────────────
+
+from system_prompt import SYSTEM_PROMPT
+import rag as _rag
+
+
+def _build_system(user_message: str) -> str:
+    """Augment the base system prompt with RAG-retrieved knowledge."""
+    context = _rag.retrieve(user_message)
+    if not context:
+        return SYSTEM_PROMPT
+    return (
+        SYSTEM_PROMPT
+        + "\n\n## Relevant knowledge retrieved for this query\n\n"
+        + context
+        + "\n\n---\n"
+    )
+
+
+async def stream_response(
+    session_id: str,
+    user_message: str,
+    history: list[dict],
+    attachment_blocks: list[dict] | None = None,
+    on_context=None,
+    check_cancel=None,
+) -> AsyncGenerator[str, None]:
+    """Yield SSE strings for the full agentic response to user_message.
+
+    history: list of {"role": "user"|"assistant", "content": str} (ascending)
+    attachment_blocks: optional Anthropic content blocks (image/document/text)
+        built from a user-uploaded file. Treated as untrusted data by the model
+        (see the security rule in the system prompt).
+    """
+    client = _get_client()
+    if attachment_blocks:
+        user_content: object = [{"type": "text", "text": user_message}] + attachment_blocks
+    else:
+        user_content = user_message
+    messages: list[dict] = list(history) + [{"role": "user", "content": user_content}]
+
+    accumulated_text = ""
+    input_tokens = 0
+    output_tokens = 0
+
+    # Build RAG-augmented system prompt once per request (cheap — sync embed)
+    system_prompt = await asyncio.to_thread(_build_system, user_message)
+
+    # Agentic loop — may run multiple rounds when tools are called.
+    while True:
+        # Non-streaming for tool rounds; streaming only on the final text round.
+        # We use streaming on every round and detect stop_reason from events.
+        full_text = ""
+        tool_uses: list[dict] = []
+        stop_reason: str = ""
+
+        try:
+            with client.messages.stream(
+                model=_s.settings.model,
+                max_tokens=_s.settings.max_tokens,
+                system=system_prompt,
+                messages=messages,
+                tools=TOOL_SCHEMAS,
+            ) as stream:
+                for event in stream:
+                    if event.type == "content_block_delta":
+                        delta = event.delta
+                        if hasattr(delta, "text"):
+                            full_text += delta.text
+                            accumulated_text += delta.text
+                            yield _sse("text_delta", {"text": delta.text})
+
+                    elif event.type == "content_block_stop":
+                        pass  # handled via message_stop
+
+                    elif event.type == "message_delta":
+                        stop_reason = getattr(event.delta, "stop_reason", "") or ""
+
+                    elif event.type == "message_stop":
+                        pass
+
+                    # Collect tool_use blocks from the final message
+                final_msg = stream.get_final_message()
+                stop_reason = final_msg.stop_reason or ""
+                input_tokens = final_msg.usage.input_tokens
+                output_tokens = final_msg.usage.output_tokens
+
+                for block in final_msg.content:
+                    if block.type == "tool_use":
+                        tool_uses.append({
+                            "id": block.id,
+                            "name": block.name,
+                            "input": block.input,
+                        })
+
+        except anthropic.APIError as exc:
+            logger.error("Claude API error: %s", exc)
+            yield _sse("error", {"message": str(exc)})
+            return
+
+        # Emit usage
+        yield _sse("usage", {"input_tokens": input_tokens, "output_tokens": output_tokens})
+
+        if stop_reason == "tool_use" and tool_uses:
+            # Dispatch tools and loop
+            tool_results = []
+            for tu in tool_uses:
+                yield _sse("tool_start", {"name": tu["name"], "input": tu["input"]})
+                # Report the app/page the agent is touching (for the UI context bar)
+                if on_context:
+                    inp = tu["input"] or {}
+                    aid = inp.get("application_id")
+                    pid = inp.get("page_id")
+                    if aid is not None or pid is not None:
+                        try:
+                            on_context(aid, pid)
+                        except Exception:  # noqa: BLE001 — context is best-effort
+                            logger.debug("on_context callback failed", exc_info=True)
+                result = _sanitize(await asyncio.to_thread(tool_dispatch, tu["name"], tu["input"]))
+                yield _sse("tool_result", {"name": tu["name"], "result": result})
+                tool_results.append({
+                    "type": "tool_result",
+                    "tool_use_id": tu["id"],
+                    "content": json.dumps(result),
+                })
+
+            # Append assistant turn (with tool_use blocks) + tool results to messages
+            messages.append({"role": "assistant", "content": final_msg.content})
+            messages.append({"role": "user", "content": tool_results})
+
+            # Check for cancellation between tool rounds
+            if check_cancel:
+                is_cancelled = await asyncio.to_thread(check_cancel)
+                if is_cancelled:
+                    yield _sse("cancelled", {})
+                    break
+
+            # Continue loop
+            full_text = ""
+            tool_uses = []
+
+        else:
+            # end_turn or max_tokens — we're done
+            break
+
+    yield _sse("done", {"session_id": session_id})
+
+    # Return accumulated text and token counts for the caller to persist
+    # (caller accesses these via the generator's close() or a side channel)
+    # We store them on a module-level variable keyed by session for simplicity.
+    _last_run[session_id] = {
+        "text": accumulated_text,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+
+
+# Side-channel for the route to pick up final stats after the stream closes.
+_last_run: dict[str, dict] = {}
+
+
+def pop_last_run(session_id: str) -> dict:
+    return _last_run.pop(session_id, {"text": "", "input_tokens": 0, "output_tokens": 0})
