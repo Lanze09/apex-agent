@@ -4,6 +4,12 @@
 # ── TLS private key ───────────────────────────────────────────────────────────
 certs/key.pem
 
+# ── Graphify cache (regeneratable; keep converted/ output) ───────────────────
+graphify-out/cache/
+
+# ── Pytest cache ──────────────────────────────────────────────────────────────
+.pytest_cache/
+
 # ── Python runtime artifacts ──────────────────────────────────────────────────
 __pycache__/
 *.py[cod]

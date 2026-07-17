@@ -1,0 +1,237 @@
+{
+  ".claude/settings.json": {
+    "mtime": 1784306057.558131,
+    "ast_hash": "5a788dc29b6d6b3c2d95cdb23b21047f",
+    "semantic_hash": "5a788dc29b6d6b3c2d95cdb23b21047f"
+  },
+  "apex_mcp/__init__.py": {
+    "mtime": 1784304042.3730457,
+    "ast_hash": "4867131295172353fe6c2295851defc7",
+    "semantic_hash": "4867131295172353fe6c2295851defc7"
+  },
+  "apex_mcp/db.py": {
+    "mtime": 1784304042.373097,
+    "ast_hash": "6321f11a08b2505d7710d5e4e7223085",
+    "semantic_hash": "6321f11a08b2505d7710d5e4e7223085"
+  },
+  "apex_mcp/exceptions.py": {
+    "mtime": 1784304042.3731368,
+    "ast_hash": "cbee49197bf37b7609ccadcffd6d658a",
+    "semantic_hash": "cbee49197bf37b7609ccadcffd6d658a"
+  },
+  "apex_mcp/guards.py": {
+    "mtime": 1784304042.373166,
+    "ast_hash": "92aff4671b27b4ce5d9c547d7724f6b2",
+    "semantic_hash": "92aff4671b27b4ce5d9c547d7724f6b2"
+  },
+  "apex_mcp/ids.py": {
+    "mtime": 1784304042.3731937,
+    "ast_hash": "bfc0e990a85f5a1c22f5aa7a33196b9b",
+    "semantic_hash": "bfc0e990a85f5a1c22f5aa7a33196b9b"
+  },
+  "apex_mcp/logging_util.py": {
+    "mtime": 1784304042.373222,
+    "ast_hash": "9d0057ce4360e09448b11bec10ffc05c",
+    "semantic_hash": "9d0057ce4360e09448b11bec10ffc05c"
+  },
+  "apex_mcp/protocol.py": {
+    "mtime": 1784304042.37328,
+    "ast_hash": "0aefd6407223b2dc3fe504f1fc6ac99b",
+    "semantic_hash": "0aefd6407223b2dc3fe504f1fc6ac99b"
+  },
+  "apex_mcp/server.py": {
+    "mtime": 1784304042.3733418,
+    "ast_hash": "2415e9619bc689b92694d7b8f2805385",
+    "semantic_hash": "2415e9619bc689b92694d7b8f2805385"
+  },
+  "apex_mcp/session.py": {
+    "mtime": 1784304042.373389,
+    "ast_hash": "b924e993ca051e821333be06cf540a8c",
+    "semantic_hash": "b924e993ca051e821333be06cf540a8c"
+  },
+  "apex_mcp/templates.py": {
+    "mtime": 1784304042.3734276,
+    "ast_hash": "282907053119f411fdf10d900a938082",
+    "semantic_hash": "282907053119f411fdf10d900a938082"
+  },
+  "apex_mcp/tools.py": {
+    "mtime": 1784304042.3734674,
+    "ast_hash": "a10628a8c01093ceb480f92b709e0118",
+    "semantic_hash": "a10628a8c01093ceb480f92b709e0118"
+  },
+  "apex_mcp/tools_advanced.py": {
+    "mtime": 1784304042.3735142,
+    "ast_hash": "fb9ac86c2d5807243e7031c39652716a",
+    "semantic_hash": "fb9ac86c2d5807243e7031c39652716a"
+  },
+  "apex_mcp/tools_advanced2.py": {
+    "mtime": 1784304042.3735678,
+    "ast_hash": "a142f229b7a4f5419b7e8deb8e0d724f",
+    "semantic_hash": "a142f229b7a4f5419b7e8deb8e0d724f"
+  },
+  "apex_mcp/tools_charts.py": {
+    "mtime": 1784304042.3736062,
+    "ast_hash": "1212520d4a8ced05807f025aa47d06a1",
+    "semantic_hash": "1212520d4a8ced05807f025aa47d06a1"
+  },
+  "apex_mcp/tools_direct_dml.py": {
+    "mtime": 1784304042.373647,
+    "ast_hash": "181793d8cd9becc38fb348e4820252bb",
+    "semantic_hash": "181793d8cd9becc38fb348e4820252bb"
+  },
+  "apex_mcp/tools_generators.py": {
+    "mtime": 1784304042.3737123,
+    "ast_hash": "55c2e59bfe941d5d10f29dcf1b6c7c00",
+    "semantic_hash": "55c2e59bfe941d5d10f29dcf1b6c7c00"
+  },
+  "apex_mcp/tools_inspect.py": {
+    "mtime": 1784304042.3737724,
+    "ast_hash": "165adf8e34cb87292801203ff90b30af",
+    "semantic_hash": "165adf8e34cb87292801203ff90b30af"
+  },
+  "apex_mcp/tools_setup.py": {
+    "mtime": 1784304042.3738077,
+    "ast_hash": "5293d975246f9616683789111544e864",
+    "semantic_hash": "5293d975246f9616683789111544e864"
+  },
+  "apex_mcp/tools_ui.py": {
+    "mtime": 1784304042.373884,
+    "ast_hash": "b3241a618f94a5483f599063a174af85",
+    "semantic_hash": "b3241a618f94a5483f599063a174af85"
+  },
+  "apex_mcp/tools_visual.py": {
+    "mtime": 1784304042.3739192,
+    "ast_hash": "44c6fd2e855e50842f7a300eeae42d6d",
+    "semantic_hash": "44c6fd2e855e50842f7a300eeae42d6d"
+  },
+  "apex_mcp/tools_write.py": {
+    "mtime": 1784304042.3739944,
+    "ast_hash": "5789bf6faf9512387d65bef5122636bc",
+    "semantic_hash": "5789bf6faf9512387d65bef5122636bc"
+  },
+  "apex_mcp/utils.py": {
+    "mtime": 1784304042.3740382,
+    "ast_hash": "93007f6158fca32b976cdb676c75fad2",
+    "semantic_hash": "93007f6158fca32b976cdb676c75fad2"
+  },
+  "apex_mcp/validators.py": {
+    "mtime": 1784304042.374072,
+    "ast_hash": "191962fabd4408b80699ec5d7999ad1f",
+    "semantic_hash": "191962fabd4408b80699ec5d7999ad1f"
+  },
+  "ddl/apply_ddl_APAG_TABLES.sql": {
+    "mtime": 1784243975.4066353,
+    "ast_hash": "8a2f06016563ed6f146d673d69e607d7",
+    "semantic_hash": "8a2f06016563ed6f146d673d69e607d7"
+  },
+  "ddl/apply_ddl_knowledge_rag.sql": {
+    "mtime": 1784270803.1446571,
+    "ast_hash": "1c9b46935457acfa90c6db88509a76ee",
+    "semantic_hash": "1c9b46935457acfa90c6db88509a76ee"
+  },
+  "ddl/rollback_ddl_APAG_TABLES.sql": {
+    "mtime": 1784244005.5318303,
+    "ast_hash": "3ba9104b5da96471fcfb74940d3404a1",
+    "semantic_hash": "3ba9104b5da96471fcfb74940d3404a1"
+  },
+  "ddl/rollback_ddl_knowledge_rag.sql": {
+    "mtime": 1784270808.709491,
+    "ast_hash": "79fad88f61c31a5a52e8ecc46664f3a2",
+    "semantic_hash": "79fad88f61c31a5a52e8ecc46664f3a2"
+  },
+  "ddl/setup_db_user.sql": {
+    "mtime": 1784305118.5141728,
+    "ast_hash": "c15fd3ea361f893b0f2c4434a8e57696",
+    "semantic_hash": "c15fd3ea361f893b0f2c4434a8e57696"
+  },
+  "scripts/mcp_call.py": {
+    "mtime": 1784305100.6600435,
+    "ast_hash": "8580d5c0b18950d138d55efacaf48314",
+    "semantic_hash": "8580d5c0b18950d138d55efacaf48314"
+  },
+  "scripts/test_db_connection.py": {
+    "mtime": 1784305081.5235188,
+    "ast_hash": "db7e3483bcbf9ff210b411eb824993a6",
+    "semantic_hash": "db7e3483bcbf9ff210b411eb824993a6"
+  },
+  "scripts/watch-worker.sh": {
+    "mtime": 1784279903.6112342,
+    "ast_hash": "948b89ae1aa0e936a18c5a73c682c65c",
+    "semantic_hash": "948b89ae1aa0e936a18c5a73c682c65c"
+  },
+  "start.sh": {
+    "mtime": 1784306602.484237,
+    "ast_hash": "5d2e6d9c60a6173b9d2935fbcf9e5587",
+    "semantic_hash": "5d2e6d9c60a6173b9d2935fbcf9e5587"
+  },
+  "tests/__init__.py": {
+    "mtime": 1784305122.390568,
+    "ast_hash": "d41d8cd98f00b204e9800998ecf8427e",
+    "semantic_hash": "d41d8cd98f00b204e9800998ecf8427e"
+  },
+  "tests/conftest.py": {
+    "mtime": 1784306606.8771057,
+    "ast_hash": "25251d97f3a15090dcc3e3873136ff21",
+    "semantic_hash": "25251d97f3a15090dcc3e3873136ff21"
+  },
+  "tests/test_exceptions.py": {
+    "mtime": 1784305148.8546133,
+    "ast_hash": "71372dded46b88a08f4e4ea87c153146",
+    "semantic_hash": "71372dded46b88a08f4e4ea87c153146"
+  },
+  "tests/test_guards.py": {
+    "mtime": 1784305141.9637241,
+    "ast_hash": "ecc2288d39552df801da53eff8f64aed",
+    "semantic_hash": "ecc2288d39552df801da53eff8f64aed"
+  },
+  "CLAUDE.md": {
+    "mtime": 1784306057.557851,
+    "ast_hash": "82efb97a359f5c7290bf2513d14686be",
+    "semantic_hash": "82efb97a359f5c7290bf2513d14686be"
+  },
+  "docs/API_GATEWAY_MIGRATION.md": {
+    "mtime": 1784259065.406933,
+    "ast_hash": "42cece8bea8dcc6d8b969c7934df7753",
+    "semantic_hash": "42cece8bea8dcc6d8b969c7934df7753"
+  },
+  "docs/ARCHITECTURE_GUIDE.md": {
+    "mtime": 1784284839.6180341,
+    "ast_hash": "1479735624420b288dfb8d058176ccc3",
+    "semantic_hash": "1479735624420b288dfb8d058176ccc3"
+  },
+  "docs/END_TO_END_FLOW.md": {
+    "mtime": 1784284839.619999,
+    "ast_hash": "b735d116e05c67d9aa0f8999bbfd0837",
+    "semantic_hash": "b735d116e05c67d9aa0f8999bbfd0837"
+  },
+  "docs/SYSTEM_DESIGN.md": {
+    "mtime": 1784284839.6219049,
+    "ast_hash": "fc9cac425fb771b51119b7d7ec00db09",
+    "semantic_hash": "fc9cac425fb771b51119b7d7ec00db09"
+  },
+  "docs/TECHNICAL_DOCUMENTATION.md": {
+    "mtime": 1784284839.6239862,
+    "ast_hash": "216b1a4acb4f486a1098bbb6a3e79bf1",
+    "semantic_hash": "216b1a4acb4f486a1098bbb6a3e79bf1"
+  },
+  "docs/USER_GUIDE.md": {
+    "mtime": 1784284964.2552574,
+    "ast_hash": "0e0aaaad1f509df7810b6dd8f6052ca7",
+    "semantic_hash": "0e0aaaad1f509df7810b6dd8f6052ca7"
+  },
+  "graphify-out/converted/Apex_Agent_Technical_Documentation_62798a5f.md": {
+    "mtime": 1784306107.3181493,
+    "ast_hash": "c79e2e2e255b3f363b4c5ce322f33c61",
+    "semantic_hash": "c79e2e2e255b3f363b4c5ce322f33c61"
+  },
+  "graphify-out/converted/Apex_Agent_User_Guide_1ef5ef2c.md": {
+    "mtime": 1784306107.362432,
+    "ast_hash": "fae19204e45266c0ecca9ef12377bae0",
+    "semantic_hash": "fae19204e45266c0ecca9ef12377bae0"
+  },
+  "requirements.txt": {
+    "mtime": 1784304135.9770253,
+    "ast_hash": "456b399aec6bb9ecd93712c5763f39a7",
+    "semantic_hash": "456b399aec6bb9ecd93712c5763f39a7"
+  }
+}

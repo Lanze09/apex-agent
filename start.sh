@@ -27,5 +27,7 @@ echo "[apex-agent] Installing dependencies..."
 "$PIP" install --quiet -r "$SCRIPT_DIR/requirements.txt"
 
 # ── Start server ───────────────────────────────────────────────────────────
+# PYTHONPATH includes the project root so apex_mcp/ (bundled at root) is importable.
+# Python auto-adds src/ to sys.path when running src/server.py.
 echo "[apex-agent] Starting server..."
-exec "$PY" "$SCRIPT_DIR/server.py" "$@"
+PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" "$SCRIPT_DIR/src/server.py" "$@"

@@ -18,7 +18,7 @@ import os
 import pytest
 from dotenv import load_dotenv
 
-# Load the local .env so DB credentials are available for integration tests
+# Load the project-root .env (tests/ → apex-agent/.env)
 load_dotenv(os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 

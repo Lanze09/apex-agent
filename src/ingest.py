@@ -44,8 +44,8 @@ logging.basicConfig(
 )
 logger = logging.getLogger("ingest")
 
-# Standalone agent root (this file lives here)
-_AGENT_ROOT = Path(__file__).resolve().parent
+# Standalone agent root — src/ is inside the project root
+_AGENT_ROOT = Path(__file__).resolve().parent.parent
 
 # Sibling apex-ai-agent repo — optional; skipped gracefully if absent
 _AI_AGENT = _AGENT_ROOT.parent / "apex-ai-agent"

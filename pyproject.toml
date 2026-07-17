@@ -1,0 +1,11 @@
+[tool.pytest.ini_options]
+# src/ — agent source modules
+# .  — project root so apex_mcp/ (bundled package) is importable
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+markers = [
+    "integration: requires live Oracle ADB connection",
+    "slow: long-running tests",
+]
+addopts = ["-ra", "--strict-markers"]

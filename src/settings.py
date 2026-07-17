@@ -10,8 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from dotenv import load_dotenv
 
-# Load from the local .env file in this project root
-_ENV_FILE = Path(__file__).resolve().parent / ".env"
+# Load from the .env file at the project root (one level above src/)
+_ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(_ENV_FILE, override=False)
 
 
