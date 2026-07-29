@@ -15,7 +15,7 @@ cd "$WORKER_DIR" || exit 1
 
 while true; do
   echo "[$(date -Iseconds)] apex-worker: starting (restart=$restarts)" >> "$LOG"
-  .venv/bin/python3 worker.py >> "$LOG" 2>&1
+  .venv/bin/python3 src/worker.py >> "$LOG" 2>&1
   EXIT=$?
 
   if [ $EXIT -eq 0 ]; then
