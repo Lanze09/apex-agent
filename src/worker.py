@@ -24,7 +24,7 @@ import time
 import compact as _compact
 import memory
 import self_learn
-from agent import stream_response, pop_last_run
+from agent import stream_response, pop_last_run, _get_client
 from apex_mcp.db import db_apex
 
 # Attachment handling -------------------------------------------------------
@@ -32,6 +32,8 @@ _IMAGE_TYPES = {"image/png", "image/jpeg", "image/gif", "image/webp"}
 _TEXT_TYPES = {"text/plain", "text/csv", "application/json", "text/markdown",
                "application/sql", "text/x-sql"}
 _XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_PPTX_TYPE = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 _MAX_TEXT_CHARS = 200_000  # cap extracted text to protect the context window
 
 
@@ -61,6 +63,52 @@ def _xlsx_to_text(data: bytes) -> str:
     return "\n".join(lines)
 
 
+def _docx_to_text(data: bytes) -> str:
+    from docx import Document
+    doc = Document(io.BytesIO(data))
+    parts: list[str] = []
+    for para in doc.paragraphs:
+        if para.text.strip():
+            parts.append(para.text)
+    for table in doc.tables:
+        for row in table.rows:
+            cells = [c.text.strip() for c in row.cells]
+            if any(cells):
+                parts.append(" | ".join(cells))
+        if len(parts) > 5000:
+            parts.append("... (truncated)")
+            break
+    return "\n".join(parts)
+
+
+def _pptx_to_text(data: bytes) -> str:
+    from pptx import Presentation
+    prs = Presentation(io.BytesIO(data))
+    parts: list[str] = []
+    for i, slide in enumerate(prs.slides, 1):
+        parts.append(f"# Slide {i}")
+        for shape in slide.shapes:
+            if hasattr(shape, "text") and shape.text.strip():
+                parts.append(shape.text.strip())
+        if len(parts) > 5000:
+            parts.append("... (truncated)")
+            break
+    return "\n".join(parts)
+
+
+def _fetch_chat_files(request_id) -> list[dict]:
+    """Return all files linked to a request from APAG_CHAT_FILES, in insertion order."""
+    return db_apex.execute_query(
+        """
+        SELECT file_id, file_name, mime_type, file_data, byte_size
+        FROM CC_CONVERSION.APAG_CHAT_FILES
+        WHERE request_id = :rid
+        ORDER BY file_id
+        """,
+        {"rid": request_id},
+    )
+
+
 def _build_attachment_blocks(file_bytes: bytes | None, mime: str | None,
                              name: str | None) -> list[dict] | None:
     """Turn an uploaded file into Anthropic content blocks. Untrusted content
@@ -78,7 +126,11 @@ def _build_attachment_blocks(file_bytes: bytes | None, mime: str | None,
             return [{"type": "document", "source": {
                 "type": "base64", "media_type": "application/pdf",
                 "data": base64.b64encode(file_bytes).decode("ascii")}}]
-        if mime == _XLSX_TYPE:
+        if mime == _DOCX_TYPE:
+            text = _docx_to_text(file_bytes)[:_MAX_TEXT_CHARS]
+        elif mime == _PPTX_TYPE:
+            text = _pptx_to_text(file_bytes)[:_MAX_TEXT_CHARS]
+        elif mime == _XLSX_TYPE:
             text = _xlsx_to_text(file_bytes)[:_MAX_TEXT_CHARS]
         elif mime in _TEXT_TYPES or mime.startswith("text/"):
             text = file_bytes.decode("utf-8", errors="replace")[:_MAX_TEXT_CHARS]
@@ -145,6 +197,21 @@ def _tool_label(name: str, inp: dict) -> str:
             tbl=inp.get("table_name", "?"),
         )
     return name.replace("_", " ").title() + "…"
+
+
+def _update_queue_session(rid, session_id: str) -> None:
+    """Write session_id back to the queue row so APEX_CHAT_STREAM returns it immediately.
+    Without this, new sessions have session_id=NULL during streaming and the client
+    never learns the real sId — so stop + follow-up creates a disconnected new session."""
+    db_apex.plsql(
+        """BEGIN
+             UPDATE CC_CONVERSION.APAG_CHAT_QUEUE
+                SET session_id = :sid, updated_at = SYSTIMESTAMP
+              WHERE request_id = :rid;
+             COMMIT;
+           END;""",
+        {"sid": session_id, "rid": rid},
+    )
 
 
 def _write_stream(rid, full_text: str, seq: int, tools: str | None = None) -> None:
@@ -273,6 +340,27 @@ def _focus_hint(r: dict) -> str:
             "question requires it.]\n\n")
 
 
+def _sync_generate_title(user_message: str) -> str:
+    """Call Claude with max_tokens=20 to get a concise topic title for the session."""
+    try:
+        import settings as _s
+        client = _get_client()
+        resp = client.messages.create(
+            model=_s.settings.model,
+            max_tokens=20,
+            messages=[{
+                "role": "user",
+                "content": (
+                    "Write a concise 3-5 word chat title in Title Case with no punctuation "
+                    f"and no quotes for this request: {user_message[:200]}"
+                ),
+            }],
+        )
+        return resp.content[0].text.strip().strip('"\'').strip()[:60]
+    except Exception:
+        return ""
+
+
 async def _process(r: dict) -> None:
     rid = r["request_id"]
     user_message = (r["user_message"] or "").strip()
@@ -301,6 +389,11 @@ async def _process(r: dict) -> None:
         if not existing:
             session_id = await asyncio.to_thread(memory.create_session, user_message[:60], user_name)
 
+    # Write session_id back to the queue row immediately so APEX_CHAT_STREAM
+    # returns it on the very first poll — the client needs it to track sId so
+    # that stop + follow-up goes to the same session, not a brand-new one.
+    await asyncio.to_thread(_update_queue_session, rid, session_id)
+
     # Enforce daily token limit before doing any work
     if user_name and settings.settings.daily_token_limit > 0:
         used = await asyncio.to_thread(memory.get_today_token_usage, user_name)
@@ -321,19 +414,49 @@ async def _process(r: dict) -> None:
         logger.info("auto-compacting session %s before request %s", session_id, rid)
         await asyncio.to_thread(_compact.compact_session, session_id)
 
-    await asyncio.to_thread(memory.save_turn, session_id, "user", user_message)
-    await asyncio.to_thread(memory.touch_session, session_id)
-
+    # Load history before saving so we don't need to dedup the just-saved turn
     history = await asyncio.to_thread(memory.load_turns, session_id)
-    if history and history[-1]["role"] == "user" and history[-1]["content"] == user_message:
-        history = history[:-1]
 
-    # Build attachment blocks (if a file was uploaded with this request)
-    attachment_blocks = _build_attachment_blocks(
-        _to_bytes(r.get("file_data")), r.get("mime_type"), r.get("file_name"),
-    )
+    # Fetch all files for this request from APAG_CHAT_FILES (multi-file support)
+    chat_files = await asyncio.to_thread(_fetch_chat_files, rid)
+    if not chat_files:
+        # Legacy fallback: single file on the queue row itself
+        old_bytes = _to_bytes(r.get("file_data"))
+        if old_bytes:
+            chat_files = [{"file_data": old_bytes,
+                           "mime_type": r.get("mime_type"),
+                           "file_name": r.get("file_name")}]
+
+    # Build combined attachment blocks for all files
+    attachment_blocks: list[dict] = []
+    for f in chat_files:
+        blocks = _build_attachment_blocks(
+            _to_bytes(f.get("file_data")), f.get("mime_type"), f.get("file_name"),
+        )
+        if blocks:
+            attachment_blocks.extend(blocks)
     if attachment_blocks:
-        logger.info("request %s has attachment (%s)", rid, r.get("mime_type"))
+        logger.info("request %s has %d file(s)", rid, len(chat_files))
+
+    # Build turn content: prefix each file as a stored marker for UI persistence
+    prefix_parts: list[str] = []
+    for f in chat_files:
+        fname = (f.get("file_name") or "attachment")
+        mime = (f.get("mime_type") or "").lower()
+        if mime in _IMAGE_TYPES:
+            img_b64 = base64.b64encode(_to_bytes(f.get("file_data"))).decode("ascii")
+            if len(img_b64) <= 1_400_000:  # ~1 MB base64 cap per image
+                prefix_parts.append(
+                    f"[image:data:{mime};base64,{img_b64}]\n[file: {fname}]\n"
+                )
+            else:
+                prefix_parts.append(f"[file: {fname}]\n")
+        else:
+            prefix_parts.append(f"[file: {fname}]\n")
+    turn_content = "".join(prefix_parts) + user_message
+
+    await asyncio.to_thread(memory.save_turn, session_id, "user", turn_content)
+    await asyncio.to_thread(memory.touch_session, session_id)
 
     # Prepend the user's UI focus selection (if any) as a soft hint
     hinted_message = _focus_hint(r) + user_message
@@ -371,6 +494,7 @@ async def _process(r: dict) -> None:
             await asyncio.to_thread(
                 _write_stream, rid, "".join(st["all"]), st["seq"], nt)
 
+    was_cancelled = False
     async for chunk in stream_response(
         session_id, hinted_message, history, attachment_blocks, on_context,
         check_cancel=lambda: _check_cancel_db(rid),
@@ -394,6 +518,7 @@ async def _process(r: dict) -> None:
                                                ev.get("input") or {}))
 
         elif ev_type == "cancelled":
+            was_cancelled = True
             await _flush(force=True, new_tools=None)
 
     # Final flush — clear tool status
@@ -416,6 +541,19 @@ async def _process(r: dict) -> None:
                 memory.record_usage, user_name,
                 run["input_tokens"], run["output_tokens"],
             )
+        # Generate an AI title on the first turn so the sidebar shows a topic summary
+        if not history:
+            title = await asyncio.to_thread(_sync_generate_title, user_message)
+            if title:
+                await asyncio.to_thread(memory.set_session_title, session_id, title)
+                logger.info("session %s title set to: %s", session_id, title)
+    elif was_cancelled:
+        # Save partial text (or a placeholder) so the next user message isn't consecutive.
+        # Without this, history has [user, user] which breaks Claude's context window.
+        partial = "".join(st["all"]).strip()
+        save_text = (partial + "\n\n*(— interrupted)*") if partial else "*(interrupted)*"
+        await asyncio.to_thread(memory.save_turn, session_id, "assistant", save_text, 0, 0)
+        logger.info("saved interrupted assistant turn for request %s", rid)
 
     await asyncio.to_thread(_finish, rid, session_id, text or "(no response)")
     logger.info("done request %s (%d in / %d out tokens)",

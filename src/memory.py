@@ -12,6 +12,7 @@ All calls synchronous — use asyncio.to_thread() in async routes.
 """
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -21,6 +22,17 @@ from apex_mcp.db import db_apex
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_ATTACH_PREFIX_RE = re.compile(
+    r'^(?:\[image:data:[^\]]*\]\n|\[file:[^\]]*\]\n)+',
+    re.DOTALL,
+)
+
+
+def _strip_image_prefix(content: str) -> str:
+    """Strip all leading image/file attachment markers before feeding content to the AI."""
+    return _ATTACH_PREFIX_RE.sub('', content, count=1)
 
 
 def _plsql(sql: str, params: dict) -> None:
@@ -46,6 +58,13 @@ def touch_session(session_id: str) -> None:
     _plsql(
         "UPDATE CC_CONVERSION.APAG_SESSIONS SET last_active_at = :now WHERE session_id = :sid",
         {"now": _now(), "sid": session_id},
+    )
+
+
+def set_session_title(session_id: str, title: str) -> None:
+    _plsql(
+        "UPDATE CC_CONVERSION.APAG_SESSIONS SET title = :title WHERE session_id = :sid",
+        {"title": title[:255], "sid": session_id},
     )
 
 
@@ -117,7 +136,7 @@ def load_all_turns(session_id: str) -> list[dict]:
         """,
         {"sid": session_id},
     )
-    return [{"role": r["role"], "content": r["content"]} for r in rows]
+    return [{"role": r["role"], "content": _strip_image_prefix(r["content"])} for r in rows]
 
 
 def load_turns(session_id: str) -> list[dict]:
@@ -134,7 +153,7 @@ def load_turns(session_id: str) -> list[dict]:
         """,
         {"sid": session_id, "cap": _HISTORY_CAP},
     )
-    return [{"role": r["role"], "content": r["content"]} for r in rows]
+    return [{"role": r["role"], "content": _strip_image_prefix(r["content"])} for r in rows]
 
 
 # ── Token usage tracking ─────────────────────────────────────────────────────

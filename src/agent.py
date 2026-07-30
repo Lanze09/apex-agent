@@ -151,7 +151,17 @@ async def stream_response(
                 messages=messages,
                 tools=TOOL_SCHEMAS,
             ) as stream:
+                _cancelled = False
+                _cancel_ev = 0
                 for event in stream:
+                    # Poll cancel_flag every 20 events so stop takes effect
+                    # within ~0.5 s of the user clicking the button.
+                    _cancel_ev += 1
+                    if _cancel_ev % 20 == 0 and check_cancel:
+                        if await asyncio.to_thread(check_cancel):
+                            _cancelled = True
+                            break
+
                     if event.type == "content_block_delta":
                         delta = event.delta
                         if hasattr(delta, "text"):
@@ -168,19 +178,27 @@ async def stream_response(
                     elif event.type == "message_stop":
                         pass
 
+                if _cancelled:
+                    # Stream closed early — skip get_final_message to avoid SDK error
+                    pass
+                else:
                     # Collect tool_use blocks from the final message
-                final_msg = stream.get_final_message()
-                stop_reason = final_msg.stop_reason or ""
-                input_tokens = final_msg.usage.input_tokens
-                output_tokens = final_msg.usage.output_tokens
+                    final_msg = stream.get_final_message()
+                    stop_reason = final_msg.stop_reason or ""
+                    input_tokens = final_msg.usage.input_tokens
+                    output_tokens = final_msg.usage.output_tokens
 
-                for block in final_msg.content:
-                    if block.type == "tool_use":
-                        tool_uses.append({
-                            "id": block.id,
-                            "name": block.name,
-                            "input": block.input,
-                        })
+                    for block in final_msg.content:
+                        if block.type == "tool_use":
+                            tool_uses.append({
+                                "id": block.id,
+                                "name": block.name,
+                                "input": block.input,
+                            })
+
+            if _cancelled:
+                yield _sse("cancelled", {})
+                return
 
         except anthropic.APIError as exc:
             logger.error("Claude API error: %s", exc)
