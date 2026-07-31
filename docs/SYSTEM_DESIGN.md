@@ -1,7 +1,7 @@
 # Apex Agent — System Design Document
 
-**Version:** 1.0  
-**Last Updated:** 2026-07-17  
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -68,6 +68,7 @@
 | Credential isolation | `.env` file, gitignored |
 | API key never in browser | No key exposure; all AI calls from server side |
 | Mutation safety | Working-copy workflow |
+| Untrusted file content | Office/text file content wrapped with explicit boundary before Claude sees it |
 
 ---
 
@@ -228,48 +229,27 @@ These are distinct because a user with a long session can exhaust their context 
 
 ### 3.2 Server-Side Budget Guard
 
-The token budget check is enforced in PL/SQL (`APEX_CHAT_SUBMIT`), not JavaScript. This design means:
-- The check cannot be bypassed by disabling JavaScript
-- The check runs under the authenticated APEX user identity (uses `APP_USER`)
-- The check is atomic with the queue insertion (same PL/SQL block, same transaction)
+The token budget check is enforced in the Python worker (`worker.py`) before the Claude API call, using `APP_USER` as the key. The guard queries `APAG_TURNS` joined via `APAG_SESSIONS.USER_NAME`:
 
-The guard queries:
-```sql
-SELECT NVL(SUM(t.tokens_in + t.tokens_out), 0)
-INTO   l_today_tokens
-FROM   apag_turns t
-JOIN   apag_sessions s ON s.session_id = t.session_id
-WHERE  s.user_name = :app_user
-AND    t.created_at >= TRUNC(SYSDATE)
+```python
+used = memory.get_today_token_usage(user_name)
+if used >= settings.daily_token_limit:
+    # reject with descriptive message; do not call Claude
 ```
 
-The daily reset is midnight UTC (APEX `SYSDATE` is UTC in ADB).
+The daily reset is midnight UTC (ISO date comparison on `SUBSTR(created_at, 1, 10)`).
 
 ### 3.3 Context Window Management
 
-The worker tracks context size in two ways:
-1. **Estimated (fast):** character count of all messages divided by 4 (rough token approximation)
-2. **Precise (slow):** `anthropic.messages.count_tokens()` API call (used only at the auto-compact decision point)
+The compact threshold (`AGENT_COMPACT_THRESHOLD`, default 60,000) is checked against the `tokens_in` value of the most recent assistant turn in `APAG_TURNS`. This reflects the actual input tokens Claude received in the last call — a reliable signal that the context is growing.
 
-The threshold is conservative (`AGENT_COMPACT_THRESHOLD = 150,000` of the 200,000-token limit) to leave headroom for:
-- The system prompt (~1,000–3,000 tokens)
-- The current user message + any file attachments
-- The model's response tokens (up to `AGENT_MAX_TOKENS = 4,096`)
+History is also capped to the last 40 turns (`_HISTORY_CAP`) when loading context, preventing runaway context growth even without compaction.
+
+The default `AGENT_MAX_TOKENS = 8192` leaves substantial headroom within Claude Opus 4.7's 200,000-token context window for most sessions.
 
 ### 3.4 User-Level Overrides
 
-`APAG_USER_LIMITS` allows per-user daily limit overrides:
-
-```sql
--- Grant a power user 5M tokens/day
-INSERT INTO apag_user_limits (user_name, daily_limit, enabled)
-VALUES ('poweruser@accenture.com', 5000000, 'Y');
-
--- Disable a user (prevents all submissions)
-UPDATE apag_user_limits SET enabled = 'N' WHERE user_name = 'restricted@accenture.com';
-```
-
-The `ENABLED = 'N'` check short-circuits before the token query, preventing the user from submitting any requests regardless of their token count.
+The default daily limit is controlled by `AGENT_DAILY_TOKEN_LIMIT` in `.env`. Setting it to `0` disables the check entirely (unlimited). For per-user overrides, a separate `APAG_USER_LIMITS` table can be deployed; the worker's `get_today_token_usage()` is the hook point for such checks.
 
 ---
 
@@ -336,19 +316,21 @@ A session that was compacted and then had new turns added is still considered "c
 
 | Constraint | Value | Reason |
 |---|---|---|
-| Max file size | 10 MB | Browser memory and CLOB write performance |
+| Max file size | 15 MB | Browser memory and BLOB write performance |
 | Max image dimension | 1568px | Anthropic API vision optimum |
-| Storage location | `APAG_CHAT_QUEUE.FILE_DATA` (CLOB) | Transient — only needed during processing |
-| Persistence | Not persisted to `APAG_TURNS` | File content is not replayed on session load |
+| Max extracted text | 200,000 chars | Protect context window from oversized documents |
+| Storage location | `APAG_CHAT_FILES` (BLOB, per-file rows) | Transient — only needed during processing |
+| Multi-file support | Yes | Multiple files per request via `APAG_CHAT_FILES` |
+| Persistence | Images stored inline in turn content (≤1 MB base64); other files not re-sent on load | Prevents context bloat on session reload |
 
-### 5.2 Why Files Are Not Persisted
+### 5.2 Why Files Are Not Fully Persisted
 
-Files (especially images) are large. Storing base64-encoded file data in `APAG_TURNS` for every turn containing an attachment would:
-- Significantly inflate the turn table size (a 2MB image becomes ~2.7MB of base64)
+Files (especially images) are large. Storing base64-encoded file data in `APAG_TURNS` for every attachment would:
+- Significantly inflate the turn table size
 - Cause session load queries to return multi-megabyte CLOBs
-- Bloat the context window on every turn load (historical image data is not useful to Claude)
+- Bloat the context window on every turn load (historical image data adds tokens with no conversational benefit)
 
-The design stores the file only in the transient queue row, which is cleaned up after processing. On session reload, the user's text message is preserved in `APAG_TURNS`, but the original file is not re-sent to Claude.
+Images under ~1 MB base64 are stored inline in the turn's `CONTENT` column with a `[image:data:...]` prefix, so they are visible in the chat UI on reload. Larger images and all non-image files are stored only in `APAG_CHAT_FILES` during processing and are not re-sent to Claude on session reload — the turn content records the filename only (e.g., `[file: report.xlsx]`).
 
 ### 5.3 Client-Side Resize Rationale
 
@@ -405,25 +387,17 @@ AND    created_at < SYSTIMESTAMP - INTERVAL '5' MINUTE
 
 This prevents ghost rows from blocking the queue.
 
-### 6.3 Claude API Retry Logic
+### 6.3 Request Retry Logic
 
-The worker wraps Claude API calls with exponential backoff:
+The worker's main loop wraps each queue row with a fixed retry policy:
 
 | Attempt | Wait Before Retry |
 |---|---|
 | 1 (first try) | — |
-| 2 | 1 second |
-| 3 | 2 seconds |
-| 4 (final) | 4 seconds |
+| 2 | 4 seconds |
+| 3 (final) | 4 seconds |
 
-Retried conditions:
-- HTTP 429 (rate limit)
-- HTTP 529 (API overloaded)
-- `anthropic.APIConnectionError` (network transient)
-
-Non-retried conditions (fail immediately):
-- HTTP 401 (invalid key) → worker logs CRITICAL, exits
-- HTTP 400 (invalid request) → queue row set to ERROR with the error message
+After 3 failures (`MAX_RETRIES = 2`), the row is set to `ERROR` and the worker moves on. Between attempts, the row is reset to `PENDING` so the retry sees a clean starting state. This retry layer covers transient errors at any level (Claude API, Oracle DB, MCP daemon).
 
 ### 6.4 Database Connection Resilience
 

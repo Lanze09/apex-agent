@@ -1,7 +1,7 @@
 # Apex Agent — Technical Documentation
 
-**Version:** 1.0  
-**Last Updated:** 2026-07-17  
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -43,18 +43,25 @@ The core value proposition is eliminating context-switching: instead of consulti
 | Layer | Technology | Version / Notes |
 |---|---|---|
 | Frontend UI | Oracle APEX | 24.2, App 500, Page 1 |
+| UI Script | chat.js (APEX static file) | ~126 KB IIFE; `window.__apagBoot`; file_id 900000000000000134 (App 134 WC), same on App 500 |
+| UI Animation | lottie-web v5.12.2 | `lottie.min.js` served as APEX static file (not CDN); file_id 900000000000001301 |
 | AI Model | Claude Opus | 4.7, hosted on Azure AI Foundry |
 | AI SDK | python-anthropic | Latest stable, Azure transport |
-| Backend Worker | Python | 3.x, async worker loop |
-| HTTP Server | aiohttp / FastAPI | Streaming server on port 8766 |
+| Backend Worker | Python | 3.x, asyncio queue worker (`worker.py`) |
+| HTTP Server | Quart (async Flask) | SSE streaming on port 8766; `quart-cors` for CORS |
 | MCP Server | Custom Python SSE daemon | Port 8765, 80+ APEX tools |
 | Database | Oracle Autonomous Database | CC_CONVERSION schema |
 | DB Driver | python-oracledb (thin mode) | ADB wallet-based TLS |
 | Process Manager | watch-worker.sh | Bash watchdog script |
 
+### App identifiers
+
+- **App 500** — Apex Agent (production source app)
+- **App 134** — Working Copy of App 500 ("AA -Debug and Enhancement"), used for development and testing
+
 ### Azure AI Foundry Integration
 
-The agent communicates with Claude Opus 4.7 via the Azure AI Foundry endpoint using the standard Anthropic Python SDK configured with an `AZURE_ANTHROPIC_ENDPOINT`. This provides:
+The agent communicates with Claude Opus 4.7 via the Azure AI Foundry endpoint using the standard Anthropic Python SDK configured with an `AZURE_ANTHROPIC_ENDPOINT` (or the `CLAUDE_ENDPOINT` alias). This provides:
 
 - Enterprise SLA and data residency guarantees
 - Azure Active Directory integration for credential management
@@ -69,11 +76,13 @@ The agent communicates with Claude Opus 4.7 via the Azure AI Foundry endpoint us
 The chat interface is a single Oracle APEX page that functions as a Single-Page Application (SPA). It consists of:
 
 - **Left sidebar** — session list with create, rename, compact, and delete actions
-- **Top bar** — app/page/schema context selectors, Working Copy (WC) indicator badge
+- **Top bar** — app/page/schema context selectors (with type-to-filter search), WC badge, ℹ️ About button, version badge
 - **Main chat area** — message thread with role-based formatting (user vs assistant)
 - **Input bar** — text area, file attach button, send button, context/usage meters
 
-All interactivity is implemented in JavaScript loaded via APEX Page JS and CSS. The page communicates with the backend exclusively through Oracle APEX On Demand processes (AJAX calls to the APEX engine), not direct HTTP to the Python worker. This keeps the architecture entirely within the APEX authentication boundary.
+All interactivity is implemented in **`chat.js`**, an ~126 KB JavaScript IIFE wrapped in `window.__apagBoot`, served as an APEX static file (file_id `900000000000000134` on App 134; same file exists on App 500). The UI also loads **`lottie.min.js`** (v5.12.2, file_id `900000000000001301`) as a static file for animations — external CDNs are blocked on the corporate network. Session IDs are stored in `localStorage` under the key `apag_session`.
+
+The page communicates with the backend exclusively through Oracle APEX `ON_DEMAND` processes (AJAX calls via `apex.server.process()`), not direct HTTP to the Python worker. This keeps the architecture entirely within the APEX authentication boundary.
 
 ### 3.2 Python Worker (`worker.py`)
 
@@ -102,7 +111,24 @@ Tool categories:
 
 ### 3.4 Oracle Autonomous Database
 
-All persistent state — sessions, conversation turns, queue rows, user limits, and component ID reservations — lives in Oracle ADB, schema `CC_CONVERSION`. The worker connects using the wallet-based TLS thin driver. APEX connects natively via its own workspace DSN.
+All persistent state — sessions, conversation turns, queue rows, usage summaries, knowledge graph, and component ID reservations — lives in Oracle ADB, schema `CC_CONVERSION`. The worker connects using the wallet-based TLS thin driver. APEX connects natively via its own workspace DSN.
+
+### 3.5 Self-Learning and RAG Subsystem
+
+The agent includes an optional self-learning pipeline (`self_learn.py`, `rag.py`, `ingest.py`, `knowledge_graph.py`):
+
+- Notable responses are heuristically captured by `self_learn.maybe_capture()` after each turn
+- Source documents (lessons-learned, strategies, patterns) are ingested and chunked into `APAG_KB_CHUNKS`
+- 384-dimension embeddings are stored in `APAG_KB_VECTORS` with an Oracle Vector approximate nearest-neighbor index
+- A knowledge graph (`APAG_KG_NODES` / `APAG_KG_EDGES`) tracks concept relationships and tool/error patterns
+- Relevant retrieved chunks are injected into the system prompt to improve responses on similar future questions
+
+### 3.6 Additional Worker Features (v1.0.1)
+
+- **Cancel support** — the UI can set `APAG_CHAT_QUEUE.CANCEL_FLAG = 'Y'`; the worker polls this during streaming and stops cleanly, saving partial text
+- **Auto-title generation** — on the first turn of a new session, the worker calls Claude with `max_tokens=20` to generate a concise 3–5 word title (no extra user-visible delay)
+- **Live context update** — `CTX_APP_ID` / `CTX_PAGE_ID` on the queue row are updated live as the worker calls MCP tools, so the UI can reflect which page is currently being read
+- **Retry logic** — 3 total attempts per request (2 retries), 4-second delay between retries; after 3 failures the row is marked `ERROR`
 
 ---
 
@@ -114,13 +140,14 @@ Stores one row per conversation session.
 
 | Column | Type | Description |
 |---|---|---|
-| `SESSION_ID` | VARCHAR2(40) | Primary key, UUID |
-| `USER_NAME` | VARCHAR2(255) | APEX authenticated username |
-| `TITLE` | VARCHAR2(500) | Session display title (editable) |
-| `LAST_ACTIVE_AT` | TIMESTAMP | Updated on each new turn |
-| `COMPACTED_AT` | TIMESTAMP | Set when session is compacted; NULL if never compacted |
+| `SESSION_ID` | VARCHAR2(36) | Primary key, UUID |
+| `TITLE` | VARCHAR2(255) | Session display title (editable) |
+| `CREATED_AT` | VARCHAR2(50) | ISO-8601 UTC timestamp string |
+| `LAST_ACTIVE_AT` | VARCHAR2(50) | Updated on each new turn |
+| `USER_NAME` | VARCHAR2(255) | APEX authenticated username (nullable for API callers) |
+| `COMPACTED_AT` | VARCHAR2(50) | Set when session is compacted; NULL if never compacted |
 
-**Indexes:** `USER_NAME` for sidebar list queries; `LAST_ACTIVE_AT DESC` for recency ordering.
+**Indexes:** `LAST_ACTIVE_AT DESC` for recency ordering in the sidebar.
 
 ### 4.2 APAG_TURNS
 
@@ -128,15 +155,15 @@ Stores every message exchange (user and assistant) for all sessions.
 
 | Column | Type | Description |
 |---|---|---|
-| `TURN_ID` | NUMBER | Primary key, sequence-generated |
-| `SESSION_ID` | VARCHAR2(40) | FK to APAG_SESSIONS |
+| `TURN_ID` | VARCHAR2(36) | Primary key, UUID |
+| `SESSION_ID` | VARCHAR2(36) | FK to APAG_SESSIONS (ON DELETE CASCADE) |
 | `ROLE` | VARCHAR2(20) | `user` or `assistant` |
-| `CONTENT` | CLOB | Full message content (may be JSON for tool use) |
-| `TOKENS_IN` | NUMBER | Input tokens charged for this turn |
-| `TOKENS_OUT` | NUMBER | Output tokens charged for this turn |
-| `CREATED_AT` | TIMESTAMP | Wall-clock time of turn creation |
+| `CONTENT` | CLOB | Full message content |
+| `TOKENS_IN` | NUMBER(10) | Input tokens charged for this turn |
+| `TOKENS_OUT` | NUMBER(10) | Output tokens charged for this turn |
+| `CREATED_AT` | VARCHAR2(50) | ISO-8601 UTC timestamp string |
 
-**Indexes:** `SESSION_ID, CREATED_AT` for history reconstruction.
+**Indexes:** `SESSION_ID` for history reconstruction queries. History is capped to the last 40 turns (`_HISTORY_CAP`) when loading context for the AI; compaction uses the uncapped full history.
 
 ### 4.3 APAG_CHAT_QUEUE
 
@@ -144,36 +171,58 @@ The decoupling table between the APEX UI and the Python worker.
 
 | Column | Type | Description |
 |---|---|---|
-| `REQUEST_ID` | VARCHAR2(40) | Primary key, UUID, generated by APEX process |
-| `SESSION_ID` | VARCHAR2(40) | FK to APAG_SESSIONS |
+| `REQUEST_ID` | VARCHAR2(40) | Primary key, UUID |
+| `SESSION_ID` | VARCHAR2(40) | FK to APAG_SESSIONS (written back by worker on new sessions) |
 | `USER_MESSAGE` | CLOB | The user's message text |
 | `STATUS` | VARCHAR2(20) | `PENDING`, `PROCESSING`, `DONE`, `ERROR` |
-| `RESPONSE` | CLOB | Accumulated streaming response (updated incrementally) |
-| `SEQUENCE_NUM` | NUMBER | Monotonically increasing; JS polls until no change |
-| `FILE_DATA` | CLOB | Base64-encoded file content (nullable) |
+| `RESPONSE` | CLOB | Final response (written on `DONE`) |
+| `STREAM_TEXT` | CLOB | Accumulated streaming text (appended incrementally during processing) |
+| `STREAM_SEQ` | NUMBER | Monotonically increasing; JS polls until no change |
+| `STREAM_TOOLS` | VARCHAR2(4000) | Current tool label (e.g. "Reading page 5 of App 1000") |
+| `ERROR_MSG` | VARCHAR2(4000) | Error message if `STATUS = 'ERROR'` |
+| `CANCEL_FLAG` | VARCHAR2(1) | `Y` when user cancels; worker checks this and stops streaming |
+| `FILE_DATA` | BLOB | Legacy single-file attachment (nullable; multi-file uses APAG_CHAT_FILES) |
 | `FILE_NAME` | VARCHAR2(500) | Original filename (nullable) |
-| `MIME_TYPE` | VARCHAR2(200) | MIME type of attachment (nullable) |
-| `CTX_APP_ID` | NUMBER | Selected context app ID (nullable) |
-| `CTX_PAGE_ID` | NUMBER | Selected context page ID (nullable) |
-| `CTX_SCHEMA` | VARCHAR2(100) | Selected context schema (nullable) |
-| `USER_NAME` | VARCHAR2(255) | Copied from session for server-side token guard |
+| `MIME_TYPE` | VARCHAR2(200) | MIME type (nullable) |
+| `CTX_APP_ID` | NUMBER | Selected context app ID (updated live as worker navigates apps) |
+| `CTX_PAGE_ID` | NUMBER | Selected context page ID (updated live) |
+| `CTX_SCHEMA` | VARCHAR2(100) | Selected context schema |
+| `USER_NAME` | VARCHAR2(255) | Authenticated username for daily budget checks |
 | `CREATED_AT` | TIMESTAMP | Queue insertion time |
+| `UPDATED_AT` | TIMESTAMP | Last worker write; used for stale-row detection |
 
 **Indexes:** `STATUS, CREATED_AT` for worker polling; `REQUEST_ID` for APEX stream polling.
 
-### 4.4 APAG_USER_LIMITS
+### 4.3a APAG_CHAT_FILES
 
-Per-user configuration overrides for token budgets.
+Multi-file attachment table. Multiple files per request are stored here rather than on the queue row.
 
 | Column | Type | Description |
 |---|---|---|
-| `USER_NAME` | VARCHAR2(255) | Primary key |
-| `DAILY_LIMIT` | NUMBER | Max tokens per day (default 1,000,000) |
-| `ENABLED` | VARCHAR2(1) | `Y`/`N` — disable a user without deleting |
+| `FILE_ID` | NUMBER | Primary key, sequence-generated |
+| `REQUEST_ID` | VARCHAR2(40) | FK to APAG_CHAT_QUEUE |
+| `FILE_NAME` | VARCHAR2(500) | Original filename |
+| `MIME_TYPE` | VARCHAR2(200) | MIME type |
+| `FILE_DATA` | BLOB | Raw file bytes |
+| `BYTE_SIZE` | NUMBER | File size in bytes |
 
-Rows are only required for non-default limits. The worker falls back to `AGENT_DAILY_TOKEN_LIMIT` from settings when no row exists.
+### 4.4 Daily Token Budget
 
-### 4.5 APAG_RESERVATIONS
+Daily token budgets are enforced by summing `TOKENS_IN + TOKENS_OUT` from `APAG_TURNS` (joined via `APAG_SESSIONS.USER_NAME`) for the current UTC date. No separate per-day table is required. The default daily limit is set by `AGENT_DAILY_TOKEN_LIMIT` (default 1,000,000). Per-user override rows can be stored in an `APAG_USER_LIMITS` table if deployed; without such a table, all users share the default limit.
+
+Usage is also rolled up into `APAG_WEEKLY_USAGE` and `APAG_MONTHLY_USAGE` summary tables by the worker's `record_usage()` call after each turn.
+
+### 4.5 Knowledge / RAG Tables
+
+The self-learning and RAG subsystem uses a separate DDL group:
+
+- `APAG_KB_DOCS` — ingested source documents (lessons, strategies, patterns, self-learned responses)
+- `APAG_KB_CHUNKS` — text chunks split from documents at heading/paragraph boundaries
+- `APAG_KB_VECTORS` — 384-dimension FLOAT32 embeddings (all-MiniLM-L6-v2) with Oracle Vector index
+- `APAG_KG_NODES` / `APAG_KG_EDGES` — knowledge graph nodes and edges for concept relationships
+- `APAG_MEMORY` — long-term memory store with Oracle 23ai `VECTOR(1536, FLOAT32)` column
+
+### 4.6 APAG_RESERVATIONS
 
 Tracks reserved APEX component IDs to prevent collisions across working copies.
 
@@ -205,14 +254,14 @@ All configuration is driven by environment variables loaded from `apex-agent/.en
 | Variable | Default | Description |
 |---|---|---|
 | `AGENT_MODEL` | `claude-opus-4-7` | Anthropic model ID |
-| `AGENT_MAX_TOKENS` | `4096` | Max tokens per API response |
-| `AGENT_DAILY_TOKEN_LIMIT` | `1000000` | Default per-user daily token cap |
-| `AGENT_COMPACT_THRESHOLD` | `150000` | Context tokens before auto-compact triggers |
-| `AGENT_HOST` | `127.0.0.1` | Worker HTTP server bind address |
+| `AGENT_MAX_TOKENS` | `8192` | Max tokens per API response |
+| `AGENT_DAILY_TOKEN_LIMIT` | `1000000` | Default per-user daily token cap (0 = unlimited) |
+| `AGENT_COMPACT_THRESHOLD` | `60000` | `tokens_in` of last assistant turn before auto-compact triggers |
+| `AGENT_HOST` | `0.0.0.0` | Worker HTTP server bind address |
 | `AGENT_PORT` | `8766` | Worker HTTP server port |
-| `APEX_WORKSPACE_NAME` | — | APEX workspace for MCP operations |
+| `APEX_WORKSPACE_NAME` | `CC_CONVERSION` | APEX workspace for MCP operations |
 | `MCP_SSE_URL` | `http://127.0.0.1:8765/sse` | MCP daemon endpoint |
-| `POLL_INTERVAL_MS` | `500` | Queue polling interval in milliseconds |
+| `AGENT_DEBUG` | `0` | Set to `1` to enable Quart debug mode |
 
 ---
 
@@ -350,27 +399,29 @@ Auto-compact is transparent — the user sees a brief pause, then the response c
 |---|---|
 | Images | `image/jpeg`, `image/png`, `image/gif`, `image/webp` |
 | Documents | `application/pdf` |
-| Text | `text/plain`, `text/csv`, `text/html` |
-| Data | `application/json` |
+| Word | `application/vnd.openxmlformats-officedocument.wordprocessingml.document` (.docx) |
+| Excel | `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet` (.xlsx) |
+| PowerPoint | `application/vnd.openxmlformats-officedocument.presentationml.presentation` (.pptx) |
+| Text | `text/plain`, `text/csv`, `text/html`, `text/markdown` |
+| Data / Code | `application/json`, `application/sql`, `text/x-sql` |
+
+Office documents (DOCX, XLSX, PPTX) and text files are extracted server-side to plain text using `python-docx`, `openpyxl`, and `python-pptx` respectively. Extracted text is capped at 200,000 characters to protect the context window.
 
 ### 8.2 Upload Flow
 
-1. User selects a file via the attach button (file input, hidden)
-2. JavaScript reads the file using `FileReader.readAsDataURL()`
-3. Base64 data URL is stored in a hidden page item (`P1_FILE_DATA`)
-4. On send, `APEX_CHAT_SUBMIT` receives the base64 payload and writes it to `APAG_CHAT_QUEUE.FILE_DATA`
-5. The worker reads the base64 from the queue row, decodes it, and constructs an Anthropic messages API vision block:
-   ```json
-   {
-     "type": "image",
-     "source": {
-       "type": "base64",
-       "media_type": "image/png",
-       "data": "<base64>"
-     }
-   }
-   ```
-6. For non-image files, the worker constructs a `document` block (PDF) or includes the decoded text inline
+1. User selects one or more files via the attach button
+2. JavaScript reads each file using `FileReader.readAsDataURL()`
+3. File bytes and metadata are stored as hidden form data
+4. On send, `APEX_CHAT_SUBMIT` inserts the queue row and the attached files into `APAG_CHAT_FILES` (one row per file)
+5. The worker queries `APAG_CHAT_FILES` for all files linked to the request and calls `_build_attachment_blocks()` per file:
+   - **Images** → Anthropic vision block (`type: "image"`, `source.type: "base64"`)
+   - **PDF** → document block (`type: "document"`, `source.media_type: "application/pdf"`)
+   - **DOCX** → extracted text via `python-docx`, wrapped with untrusted-data boundary
+   - **XLSX** → extracted CSV-like text via `openpyxl`
+   - **PPTX** → extracted slide text via `python-pptx`
+   - **Text / JSON / SQL / Markdown** → decoded UTF-8, wrapped with untrusted-data boundary
+6. Attachment blocks are prepended to the user message content array sent to the Claude API
+7. Legacy fallback: if `APAG_CHAT_FILES` has no rows, the worker reads `APAG_CHAT_QUEUE.FILE_DATA` (single-file path)
 
 ### 8.3 Image Resizing
 
@@ -382,8 +433,9 @@ Before encoding, JavaScript resizes images client-side using an offscreen `<canv
 
 ### 8.4 Size Limits
 
-- Maximum file size: **10 MB** (enforced client-side before upload)
-- Maximum base64 payload in `APAG_CHAT_QUEUE.FILE_DATA`: CLOB (effectively unlimited in Oracle, but the 10 MB input cap applies)
+- Maximum file size: **15 MB** (enforced client-side before upload)
+- Image persistence cap: ~1 MB base64 per image for inline storage in turn content (larger images are referenced but not stored inline)
+- Extracted text cap: 200,000 characters per file (Office/text types are truncated server-side beyond this limit)
 
 ---
 

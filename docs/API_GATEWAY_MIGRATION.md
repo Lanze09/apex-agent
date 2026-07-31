@@ -1,18 +1,24 @@
 # Apex Agent — API Gateway migration (target architecture)
 
-> **Status:** NOT active yet. The chat currently runs on the **DB-queue polling** design
-> (see "Current design" below) because it needs no OCI Console access. Switch to this
-> API-Gateway design once you have OCI Console / API Gateway management rights — it gives
-> instant (non-polled) responses and a cleaner request/response flow.
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
+
+> **Status: RECOMMENDED ARCHITECTURE.** The OCI API Gateway is now the recommended and target
+> connectivity solution for Apex Agent. The chat backend (`worker.py` + Quart `server.py`) is
+> live on `10.100.1.186:8766`. The ADB is in-subnet but locked to HTTPS-only with cert-trust
+> constraints (`REQUIRE_OUT_HTTPS=Y` and no private-CA trust on serverless ADB), making the
+> API Gateway front door the correct path for APEX/ADB → backend calls. The DB-queue polling
+> design remains the current active implementation; the API Gateway route is the recommended
+> next step once OCI Console access is available.
 
 ---
 
-## Why this is the preferred design
+## Why the API Gateway is the preferred design
 
 APEX (App 500) runs a chat UI. The AI logic lives in a Python (Quart) backend on the
 bastion VM at **`10.100.1.186:8766`**. The natural design is: browser → APEX → the backend
 makes the request → returns the reply. That requires APEX/ADB to call **out** to the backend,
-which on Autonomous Database is blocked by two platform rules we **cannot** change:
+which on Autonomous Database is blocked by two platform rules that cannot be changed:
 
 | Attempt | Result |
 |---|---|
@@ -137,16 +143,24 @@ directly. Simpler, but you must handle CORS/preflight on the gateway.
 
 ---
 
-## Current design (interim, active now): DB-queue polling
+## Current design (active): DB-queue polling
 
 No outbound call from ADB. Flow:
 
 ```
 Browser → APEX_CHAT_SUBMIT  → INSERT APAG_CHAT_QUEUE (status=PENDING)
 worker.py (on the VM)       → polls queue via its existing DB connection, runs agent.py,
-                              writes assistant turn + queue.response (status=DONE)
-Browser → APEX_CHAT_POLL    → reads queue row until DONE, shows reply
+                              writes stream_text/stream_seq incrementally (status=DONE)
+Browser → APEX_CHAT_STREAM  → polls queue row, reads stream_text until DONE, renders reply
 ```
 
-Files: `worker.py` (VM), table `APAG_CHAT_QUEUE`, processes `APEX_CHAT_SUBMIT` / `APEX_CHAT_POLL`
-on App 500 page 1. This works with only DB + VM access — no OCI Console.
+Key files: `src/worker.py` (VM), table `CC_CONVERSION.APAG_CHAT_QUEUE`, processes `APEX_CHAT_SUBMIT` / `APEX_CHAT_STREAM` on App 500 Page 1. This works with only DB + VM access — no OCI Console.
+
+## When to switch
+
+Switch to the API Gateway design when:
+1. OCI Console access is available to add the route to the existing gateway deployment
+2. The `CC_CONVERSION` network ACL grant (Step 2 above) has been applied by ADMIN
+3. The Quart server (`server.py`) is confirmed running and reachable at `http://10.100.1.186:8766`
+
+The Gateway path uses `/api/chat/sync` (non-streaming, returns full JSON) from APEX PL/SQL, or `/api/chat` (SSE) from browser-direct JavaScript if CORS is enabled on the deployment. Once migrated, `worker.py` can be retired and `APAG_CHAT_QUEUE` dropped (rollback script is under `.ddl-dml_rollback/`).

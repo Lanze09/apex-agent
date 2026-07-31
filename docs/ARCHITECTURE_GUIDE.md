@@ -1,7 +1,7 @@
 # Apex Agent — Architecture Guide
 
-**Version:** 1.0  
-**Last Updated:** 2026-07-17  
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -27,7 +27,7 @@ Apex Agent is architected as a **queue-decoupled, poll-streamed AI assistant** e
 
 The system has four primary components:
 
-1. **APEX Chat UI** (App 500, Page 1) — the browser-resident interface
+1. **APEX Chat UI** (App 500, Page 1) — the browser-resident interface; App 134 is its Working Copy ("AA -Debug and Enhancement"), used for development
 2. **Python Worker** (`worker.py`) — the async AI orchestration process
 3. **MCP Server** (`apex-mcp/`) — the APEX tool provider
 4. **Oracle ADB** — the persistence and messaging layer
@@ -103,9 +103,9 @@ These components are deliberately loosely coupled: the APEX UI knows nothing abo
                        │  (HTTPS, Anthropic SDK)       │
                        └─────────────────────────────┘
                                ▲
-                               │  HTTPS (outbound from worker)
+                               │  HTTPS (outbound from worker / Quart server)
                                │
-                    PYTHON WORKER (worker.py)
+                    PYTHON WORKER (worker.py) / QUART SERVER (server.py)
 ```
 
 ### 2.2 Sequence Diagram — Standard Chat Turn
@@ -159,14 +159,16 @@ Browser          APEX Engine         Oracle DB          Worker          Claude A
 ### 3.1 APEX Chat UI
 
 **Owner:** Oracle APEX runtime  
-**Language:** PL/SQL (processes), JavaScript (UI logic), CSS (styling)  
+**Language:** PL/SQL (processes), JavaScript (`chat.js` APEX static file), CSS  
 **Responsibilities:**
 - Authenticate users via the APEX session
-- Render the chat interface (sidebar, messages, input bar, meters)
-- Translate user actions (send, attach, compact, rename, delete) into APEX On Demand AJAX calls
-- Display streaming response chunks as they arrive
-- Maintain lightweight client-state in `localStorage` (active session ID, context selectors)
+- Render the chat interface (sidebar, messages, input bar, meters, searchable context dropdowns)
+- Translate user actions (send, attach, compact, rename, delete, cancel) into APEX On Demand AJAX calls
+- Display streaming response chunks as they arrive, including live tool-call labels
+- Maintain lightweight client-state in `localStorage` key `apag_session` (active session ID) and separate keys for context selectors
 - Show token meters and refresh them after each turn
+
+**Implementation note:** All UI logic lives in `chat.js` (~126 KB IIFE wrapped in `window.__apagBoot`), served as an APEX static file (file_id `900000000000000134` on App 134; same file exists on App 500). `lottie.min.js` (v5.12.2, file_id `900000000000001301`) is also served as a static file — external CDNs are blocked on the corporate network.
 
 **What it does NOT do:**
 - Never calls the Python worker directly
@@ -218,7 +220,19 @@ Browser          APEX Engine         Oracle DB          Worker          Claude A
 - Maintain a persistent SSE connection for zero-latency tool dispatch
 - Return structured results (JSON) to the worker for inclusion in the Claude message stream
 
-### 3.6 Azure AI Foundry (Claude Opus 4.7)
+### 3.6 Quart HTTP Server (`server.py`)
+
+**Owner:** `server.py`, runs alongside the worker on the APEX host VM  
+**Language:** Python 3.x, Quart (async Flask), quart-cors  
+**Responsibilities:**
+- Expose REST and SSE endpoints (`/api/health`, `/api/sessions`, `/api/chat`, `/api/chat/sync`) for direct browser or APEX PL/SQL callers
+- The `/api/chat` endpoint streams SSE directly to browser clients (used when the API Gateway route is active)
+- The `/api/chat/sync` endpoint returns a full JSON response (used by `APEX_WEB_SERVICE.MAKE_REST_REQUEST`)
+- Shares the same `agent.py` and `memory.py` as the queue worker
+
+**Relationship to worker:** The worker and Quart server are independent entry points to the same AI logic. The queue worker handles APEX-internal DB-queue traffic; the Quart server handles direct HTTP traffic (e.g. via OCI API Gateway).
+
+### 3.7 Azure AI Foundry (Claude Opus 4.7)
 
 **Owner:** External, Anthropic via Azure  
 **Responsibilities:**
@@ -301,8 +315,8 @@ The worker connects to the MCP server once at startup via SSE (`http://127.0.0.1
 ### 6.1 Client State (localStorage)
 
 The browser stores minimal ephemeral state:
-- `apexAgent_activeSessionId` — the currently open session
-- `apexAgent_ctxAppId`, `apexAgent_ctxPageId`, `apexAgent_ctxSchema` — last-used context selectors
+- `apag_session` — the currently open session ID
+- Context selector values — last-used app ID, page ID, and schema
 
 localStorage is used because APEX page items would be reset on page reload. On page load, the stored session ID is used to call `APEX_SESSION_LOAD` and restore the conversation view.
 

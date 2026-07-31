@@ -1,7 +1,7 @@
 # Apex Agent — User Guide
 
-**Version:** 1.0  
-**Last Updated:** 2026-07-17  
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
 **Built by:** Lanze Avellanoza at Accenture  
 
 ---
@@ -104,6 +104,8 @@ The top bar spans the width of the chat area and contains:
 | **Page** dropdown | Select which page within the selected app |
 | **Schema** dropdown | Select which database schema to use as context |
 | **WC badge** | Appears when the selected app is a Working Copy (not production) |
+| **ℹ️ button** | Opens the About modal, which includes the Tech Stack reference |
+| **Version badge** | Shows the current release (e.g. v1.0.1); click to open Release Notes |
 
 Setting context is optional but highly recommended — see Section 5.
 
@@ -207,6 +209,8 @@ With context set, Claude can:
 2. Click the **Page** dropdown and select a page (the list is populated based on the selected app)
 3. Click the **Schema** dropdown and select the relevant database schema
 
+Each dropdown now has a built-in type-to-filter search box. Click the selector button to open the panel, then start typing to filter the list instantly. Press Enter to select the top match, or Escape to close without selecting.
+
 You do not need to set all three. Setting just the app is enough for most questions. Set the page when you are working on a specific page. Set the schema when you are asking database questions.
 
 ### Context Persists
@@ -225,8 +229,11 @@ You can attach files to any message by clicking the **📎 (Attach)** button.
 |---|---|---|
 | Images | PNG, JPEG, GIF, WebP | Analyse screenshots, read mockups, explain diagrams |
 | PDF | Application specs, documentation | Read and summarise content |
-| Text | .txt, .csv, .html | Read and analyse content |
-| Data | .json | Parse and explain structure |
+| Word documents | .docx | Extract and analyse document text |
+| Excel spreadsheets | .xlsx | Extract sheet data (text/CSV representation) |
+| PowerPoint presentations | .pptx | Extract slide text |
+| Text | .txt, .csv, .html, .md | Read and analyse content |
+| Data / Code | .json, .sql | Parse and explain structure |
 
 ### 6.2 Image Resizing
 
@@ -239,7 +246,7 @@ The original file on your computer is not modified.
 
 ### 6.3 File Size Limit
 
-The maximum file size is **10 MB**. If you select a file larger than 10 MB, you will see an error message and the file will not be attached.
+The maximum file size is **15 MB**. If you select a file larger than 15 MB, you will see an error message and the file will not be attached. For Office documents and text files, extracted text is capped at 200,000 characters to protect the context window; very large files will be truncated with a notice.
 
 ### 6.4 What to Attach
 
@@ -502,8 +509,8 @@ Never approve a diff without reading it. Even simple requests can have unexpecte
 
 | Error | Cause | Solution |
 |---|---|---|
-| "File too large" | File exceeds 10 MB | Compress the file or select a smaller one |
-| "Unsupported file type" | MIME type not in allowed list | Convert to a supported format (PDF, PNG, JPEG, TXT) |
+| "File too large" | File exceeds 15 MB | Compress the file or select a smaller one |
+| "Unsupported file type" | MIME type not in allowed list | Convert to a supported format (PDF, PNG, JPEG, DOCX, XLSX, TXT) |
 | "Upload failed" | Network error or APEX session expired | Re-login and try again |
 
 ---

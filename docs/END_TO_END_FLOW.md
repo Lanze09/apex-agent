@@ -1,7 +1,7 @@
 # Apex Agent — End-to-End Request Flow
 
-**Version:** 1.0  
-**Last Updated:** 2026-07-17  
+**Version:** 1.0.1  
+**Last Updated:** July 30, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -27,12 +27,13 @@ This document traces every code path from a user action in the browser to the fi
 
 | Symbol | Component |
 |---|---|
-| `[JS]` | Browser-side JavaScript (APEX Page JS) |
+| `[JS]` | Browser-side JavaScript (`chat.js` APEX static file) |
 | `[PL/SQL]` | Oracle APEX On Demand PL/SQL process |
 | `[DB]` | Oracle ADB SQL operation |
 | `[PY]` | Python worker (`worker.py`) |
-| `[MCP]` | MCP SSE daemon (`apex-mcp/`) |
+| `[MCP]` | MCP SSE daemon (`apex-mcp/`, port 8765) |
 | `[AI]` | Azure AI Foundry — Claude Opus 4.7 |
+| `[QUART]` | Quart HTTP server (`server.py`, port 8766) — used in API Gateway flow |
 
 ---
 
@@ -116,19 +117,18 @@ This is the most common flow: user types a question and presses Enter or the Sen
 [PY] _poll_queue() → _process_request(row)
 ```
 
-11. The worker's asyncio loop calls `_poll_queue()` on a configurable interval (default 500ms)
-12. `_poll_queue()` executes:
+11. The worker's asyncio loop calls `_claim_next()` on a fixed interval (`POLL_INTERVAL = 1.0` second when the queue is empty)
+12. `_claim_next()` executes:
     ```sql
-    SELECT request_id, session_id, user_message, file_data, file_name, mime_type,
+    SELECT request_id, session_id, user_message, file_data, mime_type, file_name,
            ctx_app_id, ctx_page_id, ctx_schema, user_name
-    FROM   apag_chat_queue
+    FROM   CC_CONVERSION.APAG_CHAT_QUEUE
     WHERE  status = 'PENDING'
     ORDER  BY created_at
-    FETCH  FIRST 1 ROWS ONLY
-    FOR UPDATE SKIP LOCKED
+    FETCH  FIRST 1 ROW ONLY
     ```
-13. If a row is found, the worker atomically UPDATEs `STATUS='PROCESSING'` and COMMITs
-14. `_process_request(row)` is called with the row data
+13. If a row is found, the worker immediately UPDATEs `STATUS='PROCESSING'` and commits; if a concurrent worker claimed it first, the UPDATE affects 0 rows and the row is skipped
+14. `_process(row)` is called with the row data
 
 ### Step 5 — Build Conversation History
 
@@ -182,16 +182,16 @@ This is the most common flow: user types a question and presses Enter or the Sen
 [PY] → UPDATE apag_chat_queue (streaming)
 ```
 
-21. For each `content_block_delta` event of type `text_delta`:
-    - The worker appends the delta to an in-memory buffer
-    - Every N characters (configurable flush interval, default 50 chars), the worker executes:
-      ```sql
-      UPDATE apag_chat_queue
-      SET    response = response || :delta,
-             sequence_num = sequence_num + 1
-      WHERE  request_id = :req_id
-      ```
-    - This is a lightweight append update, not a full CLOB replace
+21. The worker accumulates text deltas in memory. A flush is written to the DB when either 150 characters have accumulated or 0.5 seconds have elapsed since the last flush:
+    ```sql
+    UPDATE CC_CONVERSION.APAG_CHAT_QUEUE
+    SET    stream_text  = :full_accumulated_text,
+           stream_seq   = :incremented_seq,
+           stream_tools = :current_tool_label,
+           updated_at   = SYSTIMESTAMP
+    WHERE  request_id   = :req_id
+    ```
+    `STREAM_TEXT` is the full accumulated response (overwrite, not append), and `STREAM_SEQ` is the monotonic counter used by the JS poller to detect new content. `STREAM_TOOLS` carries the human-readable label of the tool currently executing (e.g. "Reading page 5 of App 1000") — the UI shows this as a live tool-call indicator.
 
 ### Step 8 — JS Polls for Deltas
 
@@ -199,32 +199,34 @@ This is the most common flow: user types a question and presses Enter or the Sen
 [JS] streamPoll(requestId) → apex.server.process('APEX_CHAT_STREAM', {...})
 ```
 
-22. `streamPoll()` fires every 500ms via `setInterval()`
+22. `streamPoll()` fires on a timer via `setInterval()`
 23. It calls `APEX_CHAT_STREAM` with:
     ```
     x01: request_id
-    x02: last_sequence_num (starts at 0)
+    x02: last_stream_seq seen (starts at 0)
     ```
 24. `[PL/SQL] APEX_CHAT_STREAM` executes:
     ```sql
-    SELECT response, sequence_num, status
-    FROM   apag_chat_queue
+    SELECT stream_text, stream_seq, stream_tools, status, session_id, error_msg
+    FROM   CC_CONVERSION.APAG_CHAT_QUEUE
     WHERE  request_id = :req_id
     ```
     Returns:
     ```json
     {
-      "delta": "<new content since last poll>",
-      "sequence": 14,
+      "text": "<full accumulated response so far>",
+      "seq": 14,
+      "tools": "Reading page 5 of App 1000",
       "done": false,
+      "session_id": "<uuid>",
       "error": null
     }
     ```
-    The delta is computed by the PL/SQL as `SUBSTR(response, last_known_offset + 1)`
+    The JS replaces (not appends to) the assistant bubble with the full `text` when `seq` has changed since the last poll. The `session_id` field allows new sessions to update `localStorage` on the first poll.
 
 25. `[JS] streamPoll()` receives the response:
-    - If `delta` is non-empty: calls `appendDelta(delta)` to update the assistant message bubble
-    - Stores the new `sequence` for the next poll
+    - If `seq` has increased: replaces the assistant bubble with the new `text`; updates tool indicator from `tools`
+    - Stores the new `seq` for the next poll
     - If `done: true`: calls `finalizeStream()`
     - If `error` is non-null: calls `showError(error)`, stops polling
 
@@ -237,20 +239,13 @@ This is the most common flow: user types a question and presses Enter or the Sen
 
 **Worker side (Step 9a):**
 
-26. After the Claude stream ends, the worker calls `_finalize_request()`:
-    - INSERTs the user turn into `APAG_TURNS`:
-      ```sql
-      INSERT INTO apag_turns (session_id, role, content, tokens_in, tokens_out, created_at)
-      VALUES (:sess_id, 'user', :user_msg, :tokens_in, 0, SYSTIMESTAMP)
-      ```
-    - INSERTs the assistant turn:
-      ```sql
-      INSERT INTO apag_turns (session_id, role, content, tokens_in, tokens_out, created_at)
-      VALUES (:sess_id, 'assistant', :full_response, 0, :tokens_out, SYSTIMESTAMP)
-      ```
-    - UPDATEs `APAG_SESSIONS.LAST_ACTIVE_AT = SYSTIMESTAMP`
-    - UPDATEs `APAG_CHAT_QUEUE.STATUS = 'DONE'`
-    - COMMITs all
+26. After the Claude stream ends:
+    - Both user and assistant turns were already saved to `APAG_TURNS` by `memory.save_turn()` (user turn saved before the API call; assistant turn saved after)
+    - Token counts (`tokens_in`, `tokens_out`) are recorded on the assistant turn row
+    - Usage is rolled up to `APAG_WEEKLY_USAGE` / `APAG_MONTHLY_USAGE` via `memory.record_usage()`
+    - UPDATEs `APAG_CHAT_QUEUE.STATUS = 'DONE'` and writes the final `RESPONSE`
+    - **Auto-title:** on the first turn of a new session (no prior history), the worker calls Claude with `max_tokens=20` to generate a concise 3–5 word title and updates `APAG_SESSIONS.TITLE`
+    - **Self-learning:** `self_learn.maybe_capture()` is called on responses > 200 chars to heuristically capture notable exchanges into the knowledge base
 
 **JS side (Step 9b):**
 
@@ -490,7 +485,18 @@ If Claude needs to call multiple tools (common for complex questions), Steps E1�
 
 ---
 
-## 7. JS Function Reference
+## 7. Flow F: Cancel (User Stops a Running Response)
+
+1. User clicks the stop/cancel button in the UI during an active stream
+2. `[JS]` calls an APEX On Demand process (e.g. `APEX_CHAT_CANCEL`) with the `request_id`
+3. `[PL/SQL]` sets `APAG_CHAT_QUEUE.CANCEL_FLAG = 'Y'`
+4. `[PY]` worker's streaming loop calls `check_cancel()` (a DB poll on `CANCEL_FLAG`) periodically; when it returns `True`, the worker emits a `cancelled` event and breaks the stream
+5. Worker flushes any partial text accumulated so far and saves a partial assistant turn with `"(— interrupted)"` appended
+6. Queue row is set to `STATUS = 'DONE'` with the partial response
+
+---
+
+## 8. JS Function Reference
 
 | Function | Description |
 |---|---|
@@ -513,7 +519,7 @@ If Claude needs to call multiple tools (common for complex questions), Steps E1�
 
 ---
 
-## 8. APEX Process Reference Quick Table
+## 9. APEX Process Reference Quick Table
 
 | Process Name | Trigger | Inputs | Outputs |
 |---|---|---|---|
