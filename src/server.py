@@ -54,7 +54,8 @@ async def create_session():
 
 @app.get("/api/sessions")
 async def list_sessions():
-    sessions = await asyncio.to_thread(memory.list_sessions, 50)
+    user = request.args.get("user", "").strip()
+    sessions = await asyncio.to_thread(memory.list_sessions, 50, user)
     return {"sessions": sessions}
 
 

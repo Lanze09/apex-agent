@@ -68,7 +68,18 @@ def set_session_title(session_id: str, title: str) -> None:
     )
 
 
-def list_sessions(limit: int = 50) -> list[dict]:
+def list_sessions(limit: int = 50, user_name: str = "") -> list[dict]:
+    if user_name:
+        return db_apex.execute_query(
+            """
+            SELECT session_id, title, created_at, last_active_at
+            FROM CC_CONVERSION.APAG_SESSIONS
+            WHERE user_name = :uname
+            ORDER BY last_active_at DESC
+            FETCH FIRST :lim ROWS ONLY
+            """,
+            {"lim": limit, "uname": user_name},
+        )
     return db_apex.execute_query(
         """
         SELECT session_id, title, created_at, last_active_at

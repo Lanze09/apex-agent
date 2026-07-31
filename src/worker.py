@@ -243,29 +243,48 @@ def _check_cancel_db(rid) -> bool:
 # ── Queue DML (blocking; call via asyncio.to_thread) ──────────────────────────
 
 def _claim_next() -> dict | None:
-    """Return the oldest PENDING row after marking it PROCESSING, else None."""
-    rows = db_apex.execute_query(
-        """
-        SELECT request_id, session_id, user_message, file_data, mime_type, file_name,
-               ctx_app_id, ctx_page_id, ctx_schema, user_name
-        FROM CC_CONVERSION.APAG_CHAT_QUEUE
-        WHERE status = 'PENDING'
-        ORDER BY created_at
-        FETCH FIRST 1 ROW ONLY
-        """
-    )
-    if not rows:
-        return None
-    r = rows[0]
-    db_apex.plsql(
-        """BEGIN
+    """Atomically claim the oldest PENDING row. Uses a single PL/SQL block so
+    that SQL%ROWCOUNT tells us if we won the race before committing; returns None
+    if the queue is empty or another worker claimed the same row first."""
+    claimed_id_raw = db_apex.execute_plsql_clob(
+        """DECLARE
+             l_rid VARCHAR2(36);
+           BEGIN
+             SELECT request_id INTO l_rid
+               FROM CC_CONVERSION.APAG_CHAT_QUEUE
+              WHERE status = 'PENDING'
+              ORDER BY created_at
+              FETCH FIRST 1 ROW ONLY;
+
              UPDATE CC_CONVERSION.APAG_CHAT_QUEUE
                 SET status = 'PROCESSING', updated_at = SYSTIMESTAMP
-              WHERE request_id = :rid AND status = 'PENDING';
-           END;""",
-        {"rid": r["request_id"]},
+              WHERE request_id = l_rid AND status = 'PENDING';
+
+             IF SQL%ROWCOUNT > 0 THEN
+               COMMIT;
+               :out_clob := l_rid;
+             ELSE
+               ROLLBACK;
+               :out_clob := NULL;
+             END IF;
+           EXCEPTION
+             WHEN NO_DATA_FOUND THEN
+               :out_clob := NULL;
+           END;"""
     )
-    return r
+    if not claimed_id_raw:
+        return None
+    claimed_id = claimed_id_raw.strip()
+    if not claimed_id:
+        return None
+    rows = db_apex.execute_query(
+        """SELECT request_id, session_id, user_message, file_data, mime_type, file_name,
+                  ctx_app_id, ctx_page_id, ctx_schema, user_name
+           FROM CC_CONVERSION.APAG_CHAT_QUEUE
+           WHERE request_id = :rid AND status = 'PROCESSING'""",
+        {"rid": claimed_id},
+    )
+    return rows[0] if rows else None
 
 
 def _finish(request_id, session_id: str, response: str) -> None:
@@ -569,15 +588,53 @@ async def _process(r: dict) -> None:
             logger.debug("self_learn.maybe_capture failed", exc_info=True)
 
 
-# ── Main loop ─────────────────────────────────────────────────────────────────
+# ── Main loop (concurrent) ────────────────────────────────────────────────────
 
-MAX_RETRIES = 2       # attempts after first failure (total = 3)
-RETRY_DELAY = 4.0     # seconds between retries
-_retry_counts: dict = {}  # request_id → retry count (in-memory; resets on restart)
+MAX_RETRIES    = 2    # attempts after first failure (total = 3)
+RETRY_DELAY    = 4.0  # seconds between retries
+MAX_CONCURRENT = 3    # max simultaneous Claude API calls; tune to your API rate limits
+
+_retry_counts: dict = {}
+_sem = asyncio.Semaphore(MAX_CONCURRENT)
+
+
+async def _run_with_sem(r: dict) -> None:
+    """Process one queue row under the concurrency semaphore, with retry logic."""
+    rid = r["request_id"]
+    async with _sem:
+        try:
+            await _process(r)
+            _retry_counts.pop(rid, None)
+        except Exception as exc:
+            retries = _retry_counts.get(rid, 0)
+            if retries < MAX_RETRIES:
+                _retry_counts[rid] = retries + 1
+                logger.warning(
+                    "request %s failed (attempt %d/%d), retrying in %.0fs: %s",
+                    rid, retries + 1, MAX_RETRIES + 1, RETRY_DELAY, exc,
+                )
+                # Keep the row PROCESSING during the delay so the main loop
+                # cannot re-claim it before the back-off window expires.
+                await asyncio.sleep(RETRY_DELAY)
+                try:
+                    await asyncio.to_thread(_reset_pending, rid)
+                except Exception:
+                    logger.exception("failed to reset request %s to PENDING", rid)
+            else:
+                logger.exception("request %s failed after %d attempts", rid, MAX_RETRIES + 1)
+                _retry_counts.pop(rid, None)
+                try:
+                    await asyncio.to_thread(_fail, rid, str(exc))
+                except Exception:
+                    logger.exception("failed to mark request %s as ERROR", rid)
 
 
 async def main() -> None:
-    logger.info("Apex Agent worker started; polling APAG_CHAT_QUEUE every %.1fs", POLL_INTERVAL)
+    logger.info(
+        "Apex Agent worker started; polling every %.1fs, max %d concurrent requests",
+        POLL_INTERVAL, MAX_CONCURRENT,
+    )
+    tasks: set[asyncio.Task] = set()
     while True:
         try:
             r = await asyncio.to_thread(_claim_next)
@@ -590,30 +647,9 @@ async def main() -> None:
             await asyncio.sleep(POLL_INTERVAL)
             continue
 
-        rid = r["request_id"]
-        try:
-            await _process(r)
-            _retry_counts.pop(rid, None)
-        except Exception as exc:
-            retries = _retry_counts.get(rid, 0)
-            if retries < MAX_RETRIES:
-                _retry_counts[rid] = retries + 1
-                logger.warning(
-                    "request %s failed (attempt %d/%d), retrying in %.0fs: %s",
-                    rid, retries + 1, MAX_RETRIES + 1, RETRY_DELAY, exc,
-                )
-                try:
-                    await asyncio.to_thread(_reset_pending, rid)
-                except Exception:
-                    logger.exception("failed to reset request %s to PENDING", rid)
-                await asyncio.sleep(RETRY_DELAY)
-            else:
-                logger.exception("request %s failed after %d attempts", rid, MAX_RETRIES + 1)
-                _retry_counts.pop(rid, None)
-                try:
-                    await asyncio.to_thread(_fail, rid, str(exc))
-                except Exception:
-                    logger.exception("failed to mark request %s as ERROR", rid)
+        t = asyncio.create_task(_run_with_sem(r))
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
 
 
 if __name__ == "__main__":
