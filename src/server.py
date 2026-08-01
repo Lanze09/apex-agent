@@ -575,6 +575,227 @@ async def _start_sweeper() -> None:
                 _SWEEP_INTERVAL_SEC, _SWEEP_MIN_AGE_SEC)
 
 
+# ── APEX proxy endpoints ──────────────────────────────────────────────────────
+# APEX Ajax processes call these via apex_web_service.make_rest_request (server-
+# side, so the global CSP that blocks the browser never applies).  Each endpoint
+# returns the exact JSON that chat.js already expects — zero browser-side changes.
+# The DB (APAG_CHAT_QUEUE) remains Python's internal streaming buffer; the browser
+# never queries it directly — all communication flows through these API endpoints.
+
+def _run_plsql(sql: str, params: dict | None = None) -> str:
+    return db_apex.execute_plsql_clob(sql, params or {})
+
+
+def _run_query(sql: str, params: dict | None = None) -> list:
+    return db_apex.execute_query(sql, params)
+
+
+def _ctx_info(app_id, page_id) -> tuple:
+    """Resolve app/page display names and is_wc flag from APEX dictionary."""
+    app_name = is_wc = owner = page_name = None
+    if app_id:
+        rows = _run_query(
+            "SELECT application_name,"
+            " CASE WHEN is_working_copy='Yes' THEN 'Y' ELSE 'N' END AS is_wc,"
+            " owner FROM apex_applications WHERE application_id=:a AND ROWNUM=1",
+            {"a": app_id},
+        )
+        if rows:
+            app_name = rows[0].get("application_name")
+            is_wc    = rows[0].get("is_wc", "N")
+            owner    = rows[0].get("owner")
+    if app_id and page_id:
+        rows = _run_query(
+            "SELECT page_name FROM apex_application_pages"
+            " WHERE application_id=:a AND page_id=:p AND ROWNUM=1",
+            {"a": app_id, "p": page_id},
+        )
+        if rows:
+            page_name = rows[0].get("page_name")
+    return app_name, page_name, is_wc or "N", owner
+
+
+@app.post("/api/chat/submit")
+async def chat_submit():
+    """Insert a PENDING queue row, link uploaded files, fire async processing.
+    Mirrors the PL/SQL logic in APEX_CHAT_SUBMIT but lives entirely in Python."""
+    body       = await request.get_json(silent=True) or {}
+    msg        = (body.get("message") or "").strip()
+    session_id = (body.get("session_id") or "").strip() or None
+    user_name  = (body.get("user") or "").strip() or None
+    ctx_app_id = body.get("ctx_app_id")
+    ctx_page_id= body.get("ctx_page_id")
+    ctx_schema = (body.get("ctx_schema") or "").strip() or None
+    file_ids   = [int(x) for x in (body.get("file_ids") or []) if x]
+
+    if not msg:
+        return {"error": "message is required"}, 400
+
+    limit_msg = await _check_daily_limit(user_name or "")
+    if limit_msg:
+        return {"error": limit_msg}, 429
+
+    def _insert() -> int:
+        raw = _run_plsql(
+            """DECLARE l_id NUMBER;
+               BEGIN
+                 INSERT INTO CC_CONVERSION.APAG_CHAT_QUEUE
+                   (session_id,user_message,status,ctx_app_id,ctx_page_id,ctx_schema,user_name)
+                 VALUES(:sid,:msg,'PENDING',:app,:page,:schema,:user)
+                 RETURNING request_id INTO l_id;
+                 COMMIT;
+                 :out_clob := TO_CHAR(l_id);
+               END;""",
+            {"sid": session_id, "msg": msg, "app": ctx_app_id,
+             "page": ctx_page_id, "schema": ctx_schema, "user": user_name},
+        )
+        return int(raw.strip())
+
+    rid = await asyncio.to_thread(_insert)
+
+    if file_ids:
+        def _link() -> None:
+            for fid in file_ids:
+                try:
+                    _run_plsql(
+                        "BEGIN UPDATE CC_CONVERSION.APAG_CHAT_FILES"
+                        " SET request_id=:r WHERE file_id=:f; COMMIT;"
+                        " :out_clob:='1'; END;",
+                        {"r": rid, "f": fid},
+                    )
+                except Exception:
+                    pass
+        await asyncio.to_thread(_link)
+
+    task = asyncio.create_task(_process_request_bg(rid))
+    _bg_tasks.add(task)
+    task.add_done_callback(_bg_tasks.discard)
+    return {"request_id": rid}
+
+
+@app.get("/api/chat/stream/<int:request_id>")
+async def chat_stream_endpoint(request_id: int):
+    """Return current stream state for a request. Mirrors APEX_CHAT_STREAM."""
+    last_seq = int(request.args.get("last_seq", -1))
+
+    def _read():
+        rows = _run_query(
+            "SELECT stream_seq,stream_text,stream_tools,status,response,"
+            "       session_id,ctx_app_id,ctx_page_id,ctx_schema"
+            " FROM CC_CONVERSION.APAG_CHAT_QUEUE WHERE request_id=:r",
+            {"r": request_id},
+        )
+        return rows[0] if rows else None
+
+    row = await asyncio.to_thread(_read)
+    if not row:
+        return {"error": "request not found"}, 404
+
+    app_name, page_name, is_wc, owner = await asyncio.to_thread(
+        _ctx_info, row.get("ctx_app_id"), row.get("ctx_page_id")
+    )
+
+    sid    = row.get("session_id")
+    status = row.get("status", "PENDING")
+    seq    = row.get("stream_seq") or 0
+
+    out: dict = {
+        "stream_seq": seq,
+        "status":     status,
+        "ctx": {
+            "app_id":    row.get("ctx_app_id"),
+            "page_id":   row.get("ctx_page_id"),
+            "app_name":  app_name,
+            "page_name": page_name,
+            "is_wc":     is_wc,
+            "schema":    row.get("ctx_schema") or owner,
+        },
+    }
+    if sid:
+        out["session_id"] = sid
+
+    if status == "DONE":
+        out["final"] = row.get("response") or row.get("stream_text") or ""
+        def _tok():
+            if not sid:
+                return 0
+            r = _run_query(
+                "SELECT NVL(tokens_in,0) AS t FROM"
+                " (SELECT tokens_in FROM CC_CONVERSION.APAG_TURNS"
+                "  WHERE session_id=:s AND role='assistant'"
+                "  ORDER BY created_at DESC FETCH FIRST 1 ROW ONLY)",
+                {"s": sid},
+            )
+            return r[0]["t"] if r else 0
+        out["ctx_tokens"] = await asyncio.to_thread(_tok)
+    elif status == "ERROR":
+        out["final"] = "Error: " + (row.get("response") or "Processing failed")
+    elif seq > last_seq:
+        out["stream_text"] = row.get("stream_text") or ""
+        if row.get("stream_tools"):
+            out["stream_tools"] = row["stream_tools"]
+
+    return out
+
+
+@app.post("/api/chat/cancel")
+async def chat_cancel_endpoint():
+    """Set cancel_flag on a PROCESSING row. Mirrors APEX_CHAT_CANCEL."""
+    body = await request.get_json(silent=True) or {}
+    rid  = body.get("request_id")
+    if rid is None:
+        return {"error": "request_id is required"}, 400
+    await asyncio.to_thread(
+        _run_plsql,
+        "BEGIN UPDATE CC_CONVERSION.APAG_CHAT_QUEUE"
+        " SET cancel_flag='Y',updated_at=SYSTIMESTAMP"
+        " WHERE request_id=:r AND status='PROCESSING'; COMMIT;"
+        " :out_clob:='1'; END;",
+        {"r": rid},
+    )
+    return {"ok": "Y"}
+
+
+@app.get("/api/chat/status/<int:request_id>")
+async def chat_status_endpoint(request_id: int):
+    """Return completion status + response. Mirrors APEX_CHAT_POLL."""
+    def _read():
+        rows = _run_query(
+            "SELECT status,response,session_id,error_msg,"
+            "       ctx_app_id,ctx_page_id,ctx_schema"
+            " FROM CC_CONVERSION.APAG_CHAT_QUEUE WHERE request_id=:r",
+            {"r": request_id},
+        )
+        return rows[0] if rows else None
+
+    row = await asyncio.to_thread(_read)
+    if not row:
+        return {"error": "request not found"}, 404
+
+    app_name, page_name, is_wc, owner = await asyncio.to_thread(
+        _ctx_info, row.get("ctx_app_id"), row.get("ctx_page_id")
+    )
+
+    status = row.get("status")
+    out: dict = {
+        "status":     status,
+        "session_id": row.get("session_id"),
+        "ctx": {
+            "app_id":    row.get("ctx_app_id"),
+            "page_id":   row.get("ctx_page_id"),
+            "app_name":  app_name,
+            "page_name": page_name,
+            "is_wc":     is_wc,
+            "schema":    row.get("ctx_schema") or owner,
+        },
+    }
+    if status == "DONE":
+        out["response"] = row.get("response") or ""
+    elif status == "ERROR":
+        out["response"] = row.get("error_msg") or "Processing failed"
+    return out
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
