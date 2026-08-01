@@ -675,8 +675,20 @@ async def chat_submit():
 
 @app.get("/api/chat/stream/<int:request_id>")
 async def chat_stream_endpoint(request_id: int):
-    """Return current stream state for a request. Mirrors APEX_CHAT_STREAM."""
+    """Return current stream state for a request. Mirrors APEX_CHAT_STREAM.
+
+    Paging (BUG-4): when `from` (a char offset) is supplied, return only the
+    stream_text BEYOND that offset (the delta) instead of the whole CLOB each
+    poll. The client accumulates deltas, so large responses no longer re-transfer
+    the full accumulated text on every poll. Omitting `from` returns the full
+    text (backward compatible).
+    """
     last_seq = int(request.args.get("last_seq", -1))
+    _frm = request.args.get("from")
+    try:
+        frm = int(_frm) if _frm not in (None, "") else None
+    except (TypeError, ValueError):
+        frm = None
 
     def _read():
         rows = _run_query(
@@ -716,6 +728,10 @@ async def chat_stream_endpoint(request_id: int):
 
     if status == "DONE":
         out["final"] = row.get("response") or row.get("stream_text") or ""
+        # carry the final tool-marker list so the client can place any last tool
+        # chip at its exact offset instead of merging it into the final bubble
+        if row.get("stream_tools"):
+            out["stream_tools"] = row["stream_tools"]
         def _tok():
             if not sid:
                 return 0
@@ -731,7 +747,13 @@ async def chat_stream_endpoint(request_id: int):
     elif status == "ERROR":
         out["final"] = "Error: " + (row.get("response") or "Processing failed")
     elif seq > last_seq:
-        out["stream_text"] = row.get("stream_text") or ""
+        full = row.get("stream_text") or ""
+        if frm is not None:
+            # return only the new chars beyond what the client already has
+            out["stream_text"] = full[frm:] if frm < len(full) else ""
+            out["stream_len"] = len(full)
+        else:
+            out["stream_text"] = full
         if row.get("stream_tools"):
             out["stream_tools"] = row["stream_tools"]
 

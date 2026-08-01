@@ -157,8 +157,8 @@ POLL_INTERVAL = 1.0  # seconds between polls when the queue is empty
 
 # ── Streaming helpers ─────────────────────────────────────────────────────────
 
-_STREAM_FLUSH_CHARS = 150   # flush text buffer after this many chars
-_STREAM_FLUSH_SECS  = 0.5   # or after this many seconds
+_STREAM_FLUSH_CHARS = 64    # flush text buffer after this many chars
+_STREAM_FLUSH_SECS  = 0.2   # or after this many seconds (tighter = more constant updates)
 
 _TOOL_LABELS: dict[str, str] = {
     "get_page":            "Reading page {page} of App {app}",
@@ -491,27 +491,36 @@ async def _process(r: dict) -> None:
         "pchars":   0,
         "ts":       time.monotonic(),
         "seq":      0,
-        "tools":    None,
+        "tmarks":   [],          # tool boundaries: [{"o": char_offset, "l": label}, …]
     }
 
     async def _flush(*, force: bool = False, new_tools=_UNSET) -> None:
+        """Write buffered text to the queue row. When new_tools is a real label,
+        anchor a tool marker at the EXACT committed char offset so the client can
+        cut the bubble at the right place regardless of when it polls (a poll-time
+        cut over-captures the next segment's first chars — the word-split bug)."""
         now = time.monotonic()
-        nt = st["tools"] if new_tools is _UNSET else new_tools
+        is_tool = new_tools is not _UNSET and new_tools is not None
         if st["pchars"] and (force or st["pchars"] >= _STREAM_FLUSH_CHARS
                              or (now - st["ts"]) >= _STREAM_FLUSH_SECS):
             st["all"].extend(st["pending"])
             st["pending"].clear()
             st["pchars"] = 0
             st["seq"] += 1
-            st["tools"] = nt
             st["ts"] = now
+            if is_tool:
+                st["tmarks"].append({"o": len("".join(st["all"])), "l": new_tools})
             await asyncio.to_thread(
-                _write_stream, rid, "".join(st["all"]), st["seq"], nt)
-        elif new_tools is not _UNSET and nt != st["tools"]:
+                _write_stream, rid, "".join(st["all"]), st["seq"],
+                _json.dumps(st["tmarks"]))
+        elif is_tool:
+            # tool boundary with no flush-worthy pending text — anchor at the
+            # current committed length (the clean end of the pre-tool text)
             st["seq"] += 1
-            st["tools"] = nt
+            st["tmarks"].append({"o": len("".join(st["all"])), "l": new_tools})
             await asyncio.to_thread(
-                _write_stream, rid, "".join(st["all"]), st["seq"], nt)
+                _write_stream, rid, "".join(st["all"]), st["seq"],
+                _json.dumps(st["tmarks"]))
 
     was_cancelled = False
     async for chunk in stream_response(
@@ -540,12 +549,13 @@ async def _process(r: dict) -> None:
             was_cancelled = True
             await _flush(force=True, new_tools=None)
 
-    # Final flush — clear tool status
+    # Final flush — carry the full tool-marker list (offsets stay valid)
     if st["pending"]:
         st["all"].extend(st["pending"])
     st["seq"] += 1
     await asyncio.to_thread(
-        _write_stream, rid, "".join(st["all"]), st["seq"], None)
+        _write_stream, rid, "".join(st["all"]), st["seq"],
+        _json.dumps(st["tmarks"]))
 
     run = pop_last_run(session_id)
     text = run["text"] or ""
