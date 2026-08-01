@@ -159,6 +159,12 @@ POLL_INTERVAL = 1.0  # seconds between polls when the queue is empty
 
 _STREAM_FLUSH_CHARS = 64    # flush text buffer after this many chars
 _STREAM_FLUSH_SECS  = 0.2   # or after this many seconds (tighter = more constant updates)
+# NEW-1 guard: abort a turn only on genuine silence, with a PHASE-AWARE budget.
+# A running tool (e.g. a big SQL over a huge table) emits no events until it returns,
+# so it gets a generous window; the LLM stream, which should emit tokens steadily, gets
+# a tighter one. Legit long work never trips this — a truly frozen tool/LLM does.
+_STALL_LLM_SECS  = 120   # no LLM token / next tool-start for this long ⇒ stalled
+_STALL_TOOL_SECS = 300   # a single tool running with no result for this long ⇒ stalled
 
 _TOOL_LABELS: dict[str, str] = {
     "get_page":            "Reading page {page} of App {app}",
@@ -185,10 +191,101 @@ _TOOL_LABELS: dict[str, str] = {
     "update_item":         "Updating item in App {app}",
     "create_working_copy": "Creating working copy of App {app}",
     "generate_docs":       "Generating docs for App {app}",
+    "get_app_details":     "Getting details of App {app}",
+    "list_auth_schemes":   "Listing auth schemes — App {app}",
+    "get_logs":            "Reading the action log",
+    "health_check":        "Checking database health",
+    "test_connection":     "Testing the database connection",
+    "check_permissions":   "Checking access permissions",
+    "check_requirements":  "Checking requirements",
+    "detect_relationships":"Detecting table relationships",
+    "generate_component_map":"Mapping components of App {app}",
+    "export_app":          "Exporting App {app}",
+    "trace_lov":           "Tracing an LOV in App {app}",
+    "preview_page":        "Building a link to page {page} of App {app}",
 }
 
 
+def _short(s: str, n: int = 60) -> str:
+    """Collapse whitespace and cap to n chars with an ellipsis (keeps chips compact)."""
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def _fit_tables(tbls: list[str], budget: int = 58) -> str:
+    """List table names, trimming with '+N' only if it would get pathologically long."""
+    out: list[str] = []
+    width = 0
+    for nm in tbls:
+        add = len(nm) + (2 if out else 0)
+        if out and width + add > budget:
+            return ", ".join(out) + f" +{len(tbls) - len(out)}"
+        out.append(nm)
+        width += add
+    return ", ".join(out)
+
+
+def _sql_summary(sql: str) -> str | None:
+    """English-ish one-liner for a query: what it's checking / counting / reading.
+    e.g. 'Checking SUPPLIER_ID in SUPPLIER_TABLE', 'Counting rows in ORDERS',
+    'Joining A, B, C'. Returns None if no table can be identified."""
+    if not sql:
+        return None
+    import re
+    s = re.sub(r"--[^\n]*", " ", sql)                       # strip line comments
+    s = re.sub(r"\s+", " ", s).strip()
+    tbls = re.findall(
+        r"\b(?:FROM|JOIN|INTO|UPDATE)\s+\"?([A-Za-z_][\w$#]*(?:\.[A-Za-z_][\w$#]*)?)\"?",
+        s, re.I)
+    seen: list[str] = []
+    for t in tbls:
+        nm = t.split(".")[-1]                               # drop owner prefix
+        if nm.upper() == "DUAL":
+            continue
+        if nm not in seen:
+            seen.append(nm)
+    if not seen:
+        return None
+    if len(seen) > 1:                                       # multi-table: name them all
+        return _short("Joining " + _fit_tables(seen))
+    table = seen[0]
+    m = re.search(                                          # a filtered column → "Checking COL in T"
+        r"\bWHERE\s+([A-Za-z_][\w$#.]*)\s*(?:=|<|>|!|\bLIKE\b|\bIN\b|\bIS\b|\bBETWEEN\b)",
+        s, re.I)
+    if m:
+        col = m.group(1).split(".")[-1]
+        if col.upper() != "ROWNUM":
+            return _short(f"Checking {col} in {table}")
+    if re.search(r"\bCOUNT\s*\(", s, re.I):
+        return f"Counting rows in {table}"
+    if re.search(r"\b(?:SUM|AVG|MIN|MAX)\s*\(", s, re.I):
+        return f"Aggregating {table}"
+    return f"Reading {table}"
+
+
 def _tool_label(name: str, inp: dict) -> str:
+    # Chip = the actual tool name in brackets, then a short English description.
+    # e.g. "[query_sql] Counting rows in USER_OBJECTS"
+    return f"[{name}] {_tool_desc(name, inp or {})}"
+
+
+def _tool_desc(name: str, inp: dict) -> str:
+    inp = inp or {}
+    # SQL tools → an English one-liner instead of a bare "Querying database…"
+    if name in ("query_sql", "execute_sql"):
+        summ = _sql_summary(inp.get("sql", ""))
+        if summ:
+            return summ
+        return "Querying database…" if name == "query_sql" else "Running SQL…"
+    # Journal / KB writes → say WHAT is being logged, not just "Log Entry…"
+    if name == "log_entry":
+        cat = (inp.get("category") or "note").strip()
+        summ = inp.get("summary") or inp.get("action_performed") or ""
+        return _short(f"Logging {cat}: {summ}") if summ else f"Writing a {cat} to the log"
+    if name == "log_learning":
+        cat = (inp.get("category") or "learning").strip()
+        title = inp.get("title") or ""
+        return _short(f"Saving {cat}: {title}") if title else f"Saving a {cat}"
     tmpl = _TOOL_LABELS.get(name)
     if tmpl:
         return tmpl.format(
@@ -523,31 +620,58 @@ async def _process(r: dict) -> None:
                 _json.dumps(st["tmarks"]))
 
     was_cancelled = False
-    async for chunk in stream_response(
+    stalled = False
+    last_ev = None   # phase tracker: right after a 'tool_start' we're awaiting a tool
+    # Manual iteration so we can bound the wait for EACH stream event with a phase-aware
+    # budget (NEW-1). If no event arrives within the budget, the turn is hung — abort,
+    # cancelling the stuck step, and mark the row ERROR so the UI recovers and the queue
+    # advances instead of spinning forever.
+    _agen = stream_response(
         session_id, hinted_message, history, attachment_blocks, on_context,
         check_cancel=lambda: _check_cancel_db(rid),
-    ):
-        try:
-            ev = _json.loads(chunk[6:].strip())
-        except Exception:
-            continue
-        ev_type = ev.get("type")
+    )
+    try:
+        while True:
+            budget = _STALL_TOOL_SECS if last_ev == "tool_start" else _STALL_LLM_SECS
+            try:
+                chunk = await asyncio.wait_for(_agen.__anext__(), timeout=budget)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                stalled = True
+                logger.warning("request %s stalled: no event for %ss (phase after %s) — aborting",
+                               rid, budget, last_ev or "start")
+                break
+            try:
+                ev = _json.loads(chunk[6:].strip())
+            except Exception:
+                continue
+            ev_type = ev.get("type")
+            last_ev = ev_type
 
-        if ev_type == "text_delta":
-            t = ev.get("text", "")
-            if t:
-                st["pending"].append(t)
-                st["pchars"] += len(t)
-                await _flush()
+            if ev_type == "text_delta":
+                t = ev.get("text", "")
+                if t:
+                    st["pending"].append(t)
+                    st["pchars"] += len(t)
+                    await _flush()
 
-        elif ev_type == "tool_start":
-            await _flush(force=True,
-                         new_tools=_tool_label(ev.get("name", ""),
-                                               ev.get("input") or {}))
+            elif ev_type == "tool_start":
+                await _flush(force=True,
+                             new_tools=_tool_label(ev.get("name", ""),
+                                                   ev.get("input") or {}))
 
-        elif ev_type == "cancelled":
-            was_cancelled = True
-            await _flush(force=True, new_tools=None)
+            elif ev_type == "cancelled":
+                was_cancelled = True
+                await _flush(force=True, new_tools=None)
+    finally:
+        await _agen.aclose()
+
+    if stalled:
+        await asyncio.to_thread(
+            _fail, rid,
+            "The response stalled (no activity for a long time) and was stopped. Please try again.")
+        return
 
     # Final flush — carry the full tool-marker list (offsets stay valid)
     if st["pending"]:
@@ -602,7 +726,7 @@ async def _process(r: dict) -> None:
 
 MAX_RETRIES    = 2    # attempts after first failure (total = 3)
 RETRY_DELAY    = 4.0  # seconds between retries
-MAX_CONCURRENT = 3    # max simultaneous Claude API calls; tune to your API rate limits
+MAX_CONCURRENT = 8    # max simultaneous Claude API calls; tune to your API rate limits
 
 _retry_counts: dict = {}
 _sem = asyncio.Semaphore(MAX_CONCURRENT)

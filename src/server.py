@@ -460,8 +460,22 @@ async def chat_sync():
 # claim below guarantees each request is processed exactly once regardless.
 
 _bg_tasks: set = set()
-_proc_sem = asyncio.Semaphore(worker.MAX_CONCURRENT)
+_proc_sem = asyncio.Semaphore(worker.MAX_CONCURRENT)   # global cap across all users
 _PROC_RETRIES = 2
+
+# Per-user fairness: one user can hold at most PER_USER_MAX of the global slots, so a
+# single user firing many heavy audits can't starve everyone else (they queue their own).
+PER_USER_MAX = 2
+_user_sems: dict = {}
+
+
+def _user_sem(user) -> asyncio.Semaphore:
+    u = user or "__anon__"
+    s = _user_sems.get(u)
+    if s is None:
+        s = asyncio.Semaphore(PER_USER_MAX)
+        _user_sems[u] = s
+    return s
 
 
 def _claim_request(rid) -> dict | None:
@@ -500,22 +514,25 @@ async def _process_request_bg(rid) -> None:
     if r is None:
         logger.info("request %s already claimed elsewhere; skipping", rid)
         return
-    async with _proc_sem:
-        for attempt in range(_PROC_RETRIES + 1):
-            try:
-                await worker._process(r)
-                return
-            except Exception as exc:  # noqa: BLE001
-                if attempt < _PROC_RETRIES:
-                    logger.warning("request %s failed (attempt %d/%d), retrying: %s",
-                                   rid, attempt + 1, _PROC_RETRIES + 1, exc)
-                    await asyncio.sleep(worker.RETRY_DELAY)
-                else:
-                    logger.exception("request %s failed after %d attempts", rid, _PROC_RETRIES + 1)
-                    try:
-                        await asyncio.to_thread(worker._fail, rid, str(exc))
-                    except Exception:
-                        logger.exception("failed to mark request %s as ERROR", rid)
+    # per-user cap FIRST (a user over their limit waits without holding a global slot),
+    # then the global cap.
+    async with _user_sem(r.get("user_name")):
+        async with _proc_sem:
+            for attempt in range(_PROC_RETRIES + 1):
+                try:
+                    await worker._process(r)
+                    return
+                except Exception as exc:  # noqa: BLE001
+                    if attempt < _PROC_RETRIES:
+                        logger.warning("request %s failed (attempt %d/%d), retrying: %s",
+                                       rid, attempt + 1, _PROC_RETRIES + 1, exc)
+                        await asyncio.sleep(worker.RETRY_DELAY)
+                    else:
+                        logger.exception("request %s failed after %d attempts", rid, _PROC_RETRIES + 1)
+                        try:
+                            await asyncio.to_thread(worker._fail, rid, str(exc))
+                        except Exception:
+                            logger.exception("failed to mark request %s as ERROR", rid)
 
 
 @app.post("/api/chat/process")
@@ -568,11 +585,68 @@ async def _orphan_sweeper() -> None:
         await asyncio.sleep(_SWEEP_INTERVAL_SEC)
 
 
+# ── Orphan / stall reset ──────────────────────────────────────────────────────
+# A row stuck in PROCESSING whose task no longer exists (this process was restarted
+# mid-turn, or a task died) would otherwise spin the UI forever. Two guards:
+#   • at startup: EVERY PROCESSING row is an orphan (no tasks are running yet) → ERROR.
+#   • periodically: any PROCESSING row with no progress for well past the in-worker
+#     tool guard (300s) is a dead task → ERROR. The generous 420s threshold is longer
+#     than any legit single step, so it never kills live work.
+
+_STALL_SWEEP_SEC = 60.0
+_STALL_MAX_AGE_SEC = 420
+
+
+def _reset_processing(where_extra: str, params: dict, msg: str) -> int:
+    raw = db_apex.execute_plsql_clob(
+        f"""DECLARE l_n NUMBER;
+            BEGIN
+              UPDATE CC_CONVERSION.APAG_CHAT_QUEUE
+                 SET status = 'ERROR', error_msg = :emsg, updated_at = SYSTIMESTAMP
+               WHERE status = 'PROCESSING'{where_extra};
+              l_n := SQL%ROWCOUNT; COMMIT;
+              :out_clob := TO_CHAR(l_n);
+            END;""",
+        {**params, "emsg": msg[:4000]},
+    )
+    try:
+        return int((raw or "0").strip() or 0)
+    except ValueError:
+        return 0
+
+
+async def _stall_sweeper() -> None:
+    while True:
+        try:
+            n = await asyncio.to_thread(
+                _reset_processing,
+                " AND updated_at < SYSTIMESTAMP - NUMTODSINTERVAL(:age,'SECOND')",
+                {"age": _STALL_MAX_AGE_SEC},
+                "The response stalled and was stopped. Please try again.",
+            )
+            if n:
+                logger.warning("stall sweeper reset %d stuck PROCESSING row(s)", n)
+        except Exception:
+            logger.exception("stall sweeper iteration failed")
+        await asyncio.sleep(_STALL_SWEEP_SEC)
+
+
 @app.before_serving
 async def _start_sweeper() -> None:
+    # Any PROCESSING row at boot is an orphan from a previous (killed) process.
+    try:
+        n = await asyncio.to_thread(
+            _reset_processing, "", {},
+            "The server restarted while this was processing. Please resend.",
+        )
+        if n:
+            logger.info("startup: reset %d orphaned PROCESSING row(s) to ERROR", n)
+    except Exception:
+        logger.exception("startup orphan reset failed")
     app.add_background_task(_orphan_sweeper)
-    logger.info("orphan sweeper started (interval=%.0fs, min_age=%ds)",
-                _SWEEP_INTERVAL_SEC, _SWEEP_MIN_AGE_SEC)
+    app.add_background_task(_stall_sweeper)
+    logger.info("sweepers started (pending=%.0fs/min_age=%ds, stall=%.0fs/max_age=%ds)",
+                _SWEEP_INTERVAL_SEC, _SWEEP_MIN_AGE_SEC, _STALL_SWEEP_SEC, _STALL_MAX_AGE_SEC)
 
 
 # ── APEX proxy endpoints ──────────────────────────────────────────────────────
