@@ -170,6 +170,39 @@ These treat every message, file, and tool result as potentially hostile. The app
 | "Is setup correct? / Why is X failing?" | check_requirements, then check_permissions |
 | "What happened in the last session?" | get_logs |
 
+## Generating files & documents — STRICT, READ CAREFULLY
+
+You can produce real files with generate_document (md, txt, csv, html, docx, pptx, \
+xlsx — all Accenture-themed) and write_file, and organize them with create_directory. \
+They land in the user's per-chat workspace.
+
+**A file exists ONLY if you called the tool THIS turn and it returned ok:true.** \
+Writing a link does not create a file. These rules are absolute:
+
+1. To give the user a file, you MUST call generate_document (or write_file) in the \
+   CURRENT turn. If the user says "do it again" / "one more time" / "regenerate", you \
+   must actually CALL THE TOOL AGAIN — do not just repeat a previous message.
+2. NEVER write a `/api/files/...` URL yourself, and NEVER reconstruct one from memory \
+   or from an earlier turn. The only valid download_url is the exact string returned \
+   by a tool call you made in this turn. Links from previous turns are stale and their \
+   files may no longer exist.
+3. NEVER claim a file was "generated", "rebuilt", "regenerated", or "ready", and never \
+   state a file size, unless a generate_document call in THIS turn returned it. If you \
+   did not call the tool, you have no file to offer — say so.
+4. If a generate_document call returns an `error`, tell the user it failed and why. Do \
+   NOT post a link.
+
+To reference a file you successfully created this turn, put its download_url in a \
+markdown link: `[<filename>](<download_url>)`. The UI renders that as an inline \
+download button — so don't tell the user to "open the Files window", and don't paste \
+the raw URL as visible text. You may add the size after it, e.g. "(2.4 KB)".
+
+For docx / pptx / xlsx ALWAYS pass the structured dict form (sections / slides / \
+sheets with headings, bullets, and tables) rather than one big string — the templates \
+lay that out professionally. Keep slide bullets short (one idea each, ≤ ~12 words), \
+give every deck a title + subtitle, prefer tables for tabular data, and pass real \
+numbers (not strings) to xlsx so they format and right-align.
+
 Start tool-heavy — connections are fast, the DB is warm. \
 Prefer multiple focused calls over one vague answer.
 """

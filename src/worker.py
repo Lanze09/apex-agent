@@ -203,6 +203,13 @@ _TOOL_LABELS: dict[str, str] = {
     "export_app":          "Exporting App {app}",
     "trace_lov":           "Tracing an LOV in App {app}",
     "preview_page":        "Building a link to page {page} of App {app}",
+    # File system & document generation
+    "list_directory":      "Listing work-area files",
+    "read_file":           "Reading work-area file",
+    "write_file":          "Writing work-area file",
+    "delete_file":         "Deleting work-area file",
+    "generate_document":   "Generating document",
+    "create_directory":    "Creating folder",
 }
 
 
@@ -286,6 +293,27 @@ def _tool_desc(name: str, inp: dict) -> str:
         cat = (inp.get("category") or "learning").strip()
         title = inp.get("title") or ""
         return _short(f"Saving {cat}: {title}") if title else f"Saving a {cat}"
+    # File tools — use the path/filename/format from args for a readable chip
+    if name == "read_file":
+        p = inp.get("path", "")
+        return _short(f"Reading {p}") if p else "Reading work-area file"
+    if name == "write_file":
+        p = inp.get("path", "")
+        return _short(f"Writing {p}") if p else "Writing work-area file"
+    if name == "delete_file":
+        p = inp.get("path", "")
+        return _short(f"Deleting {p}") if p else "Deleting work-area file"
+    if name == "list_directory":
+        p = inp.get("path", "")
+        return f"Listing {p or 'work-area'}"
+    if name == "generate_document":
+        fn = inp.get("filename", "")
+        fmt = inp.get("format", "")
+        label = f"{fmt.upper()} document" if fmt else "document"
+        return _short(f"Generating {fn or label}")
+    if name == "create_directory":
+        p = inp.get("path", "")
+        return _short(f"Creating folder {p}") if p else "Creating folder"
     tmpl = _TOOL_LABELS.get(name)
     if tmpl:
         return tmpl.format(
@@ -542,6 +570,20 @@ async def _process(r: dict) -> None:
             chat_files = [{"file_data": old_bytes,
                            "mime_type": r.get("mime_type"),
                            "file_name": r.get("file_name")}]
+
+    # Mirror uploaded attachments into the session's input/ folder so they appear
+    # in the Files explorer next to generated output (best-effort; never blocks).
+    if chat_files and session_id:
+        def _mirror_inputs():
+            import file_tools as _ft
+            for f in chat_files:
+                b = _to_bytes(f.get("file_data"))
+                if b:
+                    try:
+                        _ft.save_input_file(session_id, f.get("file_name") or "attachment", b)
+                    except Exception:
+                        logger.debug("input mirror failed", exc_info=True)
+        await asyncio.to_thread(_mirror_inputs)
 
     # Build combined attachment blocks for all files
     attachment_blocks: list[dict] = []

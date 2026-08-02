@@ -484,6 +484,151 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
 
+    # ── File system & document generation ────────────────────────────────────
+    # All paths are relative to the session's work-area folder:
+    #   /home/idmbe/apex-agent/work-area/sessions/<session_id>/
+    # Generated documents land in generated/ and are downloadable via
+    #   GET /api/files/<session_id>/<path>
+    {
+        "name": "list_directory",
+        "description": (
+            "List files and directories in the current session's work-area. "
+            "Use path='' (or omit) to see the session root; use 'generated' to see "
+            "produced documents; use 'scratch' for in-progress work files."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path within the session folder. Default is '' (root).",
+                    "default": "",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "read_file",
+        "description": (
+            "Read the text content of a file in the session work-area. "
+            "Returns the content inline if the file is ≤2 MB; returns a download URL otherwise."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path within the session folder, e.g. 'scratch/notes.md'.",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "write_file",
+        "description": (
+            "Write text content to a file in the session work-area. "
+            "Creates parent directories as needed. Use append=true to add to an existing file."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path, e.g. 'scratch/outline.md' or 'generated/report.md'.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Text content to write.",
+                },
+                "append": {
+                    "type": "boolean",
+                    "description": "If true, append to the file instead of overwriting. Default false.",
+                    "default": False,
+                },
+            },
+            "required": ["path", "content"],
+        },
+    },
+    {
+        "name": "delete_file",
+        "description": "Delete a file from the session work-area.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative path of the file to delete.",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "generate_document",
+        "description": (
+            "Generate a formatted document in the session's generated/ folder. "
+            "Supported formats: md, txt, csv, html, docx (Word), pptx (PowerPoint), xlsx (Excel). "
+            "All formats use Accenture brand styling (purple palette, clean typography). "
+            "The result includes a download_url for the user to retrieve the file. "
+            "content can be a plain string or a structured dict:\n"
+            "  docx dict: {title, subtitle?, sections:[{heading, level?, body?, bullets?[], table?:{headers, rows}}]}\n"
+            "  pptx dict: {title, subtitle?, slides:[{title, content?, bullets?[]}]}\n"
+            "  xlsx dict: {sheets:[{name, headers[], rows[[]]}]}\n"
+            "  html dict: {title, subtitle?, sections:[{heading, level?, body?, bullets?[], table?:{headers, rows}}]}\n"
+            "  For md/txt/csv: pass a plain string."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "filename": {
+                    "type": "string",
+                    "description": "Output filename (without path). Extension will be added if missing.",
+                },
+                "format": {
+                    "type": "string",
+                    "enum": ["md", "txt", "csv", "html", "docx", "pptx", "xlsx"],
+                    "description": "Document format.",
+                },
+                "content": {
+                    "description": (
+                        "Content to put in the document. "
+                        "String for md/txt/csv. String or dict for docx/pptx/xlsx (see tool description)."
+                    ),
+                },
+                "folder": {
+                    "type": "string",
+                    "description": (
+                        "Optional subfolder within the session work-area to save into "
+                        "(created if needed). Default 'generated'. Use to organize multiple "
+                        "outputs, e.g. 'reports' or 'data/raw'."
+                    ),
+                    "default": "generated",
+                },
+            },
+            "required": ["filename", "format", "content"],
+        },
+    },
+    {
+        "name": "create_directory",
+        "description": (
+            "Create a folder in the session work-area to organize files. "
+            "Parent folders are created as needed. Use this to structure output "
+            "when generating multiple related files."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Relative folder path, e.g. 'reports' or 'data/raw'.",
+                },
+            },
+            "required": ["path"],
+        },
+    },
+
     # ── Knowledge base ────────────────────────────────────────────────────────
     {
         "name": "log_learning",
@@ -528,7 +673,7 @@ TOOL_SCHEMAS: list[dict] = [
 
 # ── Dispatch ─────────────────────────────────────────────────────────────────
 
-def dispatch(name: str, args: dict) -> Any:
+def dispatch(name: str, args: dict, *, session_id: str = "") -> Any:
     """Call the named tool and return its result (serialisable)."""
     match name:
         # ── Connection / health ──────────────────────────────────────────────
@@ -672,6 +817,35 @@ def dispatch(name: str, args: dict) -> Any:
                 app_id=args.get("app_id"),
             )
             return {"count": len(entries), "entries": entries}
+
+        # ── File system & document generation ────────────────────────────────
+        case "list_directory":
+            import file_tools as _ft
+            return _ft.list_directory(session_id, args.get("path", ""))
+        case "read_file":
+            import file_tools as _ft
+            return _ft.read_file(session_id, args["path"])
+        case "write_file":
+            import file_tools as _ft
+            return _ft.write_file(
+                session_id, args["path"], args["content"],
+                append=args.get("append", False),
+            )
+        case "delete_file":
+            import file_tools as _ft
+            return _ft.delete_file(session_id, args["path"])
+        case "generate_document":
+            import file_tools as _ft
+            return _ft.generate_document(
+                session_id,
+                filename=args["filename"],
+                format=args["format"],
+                content=args["content"],
+                folder=args.get("folder", "generated"),
+            )
+        case "create_directory":
+            import file_tools as _ft
+            return _ft.make_directory(session_id, args["path"])
 
         # ── Knowledge base ───────────────────────────────────────────────────
         case "log_learning":

@@ -631,6 +631,35 @@ async def _stall_sweeper() -> None:
         await asyncio.sleep(_STALL_SWEEP_SEC)
 
 
+# ── Session-files cleanup sweeper ─────────────────────────────────────────────
+# A chat session's work-area folder must not outlive the conversation. Session
+# deletes go through the DB-direct APEX_SESSION_DELETE process (no Python hook),
+# so this sweeper reconciles the filesystem against APAG_SESSIONS: any folder
+# under work-area/sessions/ whose session_id no longer exists is removed. Folder
+# creation only ever happens AFTER the session row exists (files are produced
+# mid-turn), so a folder without a row is always a deleted session — never a race.
+
+_FILES_SWEEP_SEC = 300.0  # every 5 min
+
+
+async def _session_files_sweeper() -> None:
+    import file_tools as _ft
+    while True:
+        await asyncio.sleep(_FILES_SWEEP_SEC)
+        try:
+            rows = await asyncio.to_thread(
+                db_apex.execute_query,
+                "SELECT session_id FROM CC_CONVERSION.APAG_SESSIONS", None)
+            live = {str(r["session_id"]) for r in (rows or [])}
+            orphans = await asyncio.to_thread(_ft.list_orphan_sessions, live)
+            for sid in orphans:
+                res = await asyncio.to_thread(_ft.purge_session_files, sid)
+                if res.get("ok"):
+                    logger.info("files sweeper purged orphan session folder %s", sid)
+        except Exception:
+            logger.exception("session files sweeper iteration failed")
+
+
 @app.before_serving
 async def _start_sweeper() -> None:
     # Any PROCESSING row at boot is an orphan from a previous (killed) process.
@@ -645,8 +674,10 @@ async def _start_sweeper() -> None:
         logger.exception("startup orphan reset failed")
     app.add_background_task(_orphan_sweeper)
     app.add_background_task(_stall_sweeper)
-    logger.info("sweepers started (pending=%.0fs/min_age=%ds, stall=%.0fs/max_age=%ds)",
-                _SWEEP_INTERVAL_SEC, _SWEEP_MIN_AGE_SEC, _STALL_SWEEP_SEC, _STALL_MAX_AGE_SEC)
+    app.add_background_task(_session_files_sweeper)
+    logger.info("sweepers started (pending=%.0fs/min_age=%ds, stall=%.0fs/max_age=%ds, files=%.0fs)",
+                _SWEEP_INTERVAL_SEC, _SWEEP_MIN_AGE_SEC, _STALL_SWEEP_SEC, _STALL_MAX_AGE_SEC,
+                _FILES_SWEEP_SEC)
 
 
 # ── APEX proxy endpoints ──────────────────────────────────────────────────────
@@ -890,6 +921,132 @@ async def chat_status_endpoint(request_id: int):
     elif status == "ERROR":
         out["response"] = row.get("error_msg") or "Processing failed"
     return out
+
+
+# ── File explorer API (session work-area management) ──────────────────────────
+# The browser reaches these via the APEX_FS relay (server-side apex_web_service
+# → OCI gateway, which forwards any /api/* path). Never called cross-origin from
+# the browser directly (CSP). Every op is scoped to work-area/sessions/<sid>/ by
+# file_tools._safe_path — path traversal is rejected at the boundary.
+
+@app.get("/api/fs/<session_id>/list")
+async def fs_list(session_id: str):
+    import file_tools as _ft
+    path = request.args.get("path", "")
+    return await asyncio.to_thread(_ft.list_directory, session_id, path)
+
+
+@app.post("/api/fs/<session_id>/mkdir")
+async def fs_mkdir(session_id: str):
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    path = (body.get("path") or "").strip()
+    if not path:
+        return {"error": "path is required"}, 400
+    return await asyncio.to_thread(_ft.make_directory, session_id, path)
+
+
+@app.post("/api/fs/<session_id>/rename")
+async def fs_rename(session_id: str):
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    path = (body.get("path") or "").strip()
+    new_name = (body.get("new_name") or "").strip()
+    if not path or not new_name:
+        return {"error": "path and new_name are required"}, 400
+    return await asyncio.to_thread(_ft.rename_path, session_id, path, new_name)
+
+
+@app.post("/api/fs/<session_id>/move")
+async def fs_move(session_id: str):
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    src = (body.get("src") or "").strip()
+    dest_dir = (body.get("dest_dir") or "").strip()
+    if not src:
+        return {"error": "src is required"}, 400
+    return await asyncio.to_thread(_ft.move_path, session_id, src, dest_dir)
+
+
+@app.post("/api/fs/<session_id>/copy")
+async def fs_copy(session_id: str):
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    src = (body.get("src") or "").strip()
+    dest_dir = (body.get("dest_dir") or "").strip()
+    if not src:
+        return {"error": "src is required"}, 400
+    return await asyncio.to_thread(_ft.copy_path, session_id, src, dest_dir)
+
+
+@app.post("/api/fs/<session_id>/delete")
+async def fs_delete(session_id: str):
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    path = (body.get("path") or "").strip()
+    if not path:
+        return {"error": "path is required"}, 400
+    return await asyncio.to_thread(_ft.delete_path, session_id, path)
+
+
+@app.post("/api/fs/<session_id>/purge")
+async def fs_purge(session_id: str):
+    """Delete a session's entire work-area folder. Called when the chat session
+    itself is deleted so generated files never outlive their conversation."""
+    import file_tools as _ft
+    return await asyncio.to_thread(_ft.purge_session_files, session_id)
+
+
+@app.post("/api/fs/<session_id>/upload")
+async def fs_upload(session_id: str):
+    """Save a user-uploaded file into the session workspace (any type).
+    Body: {folder, name, b64}. b64 may include a data: URL prefix."""
+    import base64 as _b64
+    import file_tools as _ft
+    body = await request.get_json(silent=True) or {}
+    name = (body.get("name") or "").strip()
+    folder = (body.get("folder") or "").strip()
+    b64 = body.get("b64") or ""
+    if not name or not b64:
+        return {"error": "name and b64 are required"}, 400
+    if "," in b64[:64] and b64[:5].lower() == "data:":
+        b64 = b64.split(",", 1)[1]
+    try:
+        raw = _b64.b64decode(b64)
+    except Exception:
+        return {"error": "invalid base64 data"}, 400
+    if len(raw) > 25_000_000:
+        return {"error": "File too large (max ~25 MB)."}, 413
+    return await asyncio.to_thread(_ft.save_uploaded_file, session_id, folder, name, raw)
+
+
+# ── File download ─────────────────────────────────────────────────────────────
+# Serves agent-generated files from the session work-area.
+# URL: GET /api/files/<session_id>/<path>
+# Path traversal is blocked inside file_tools.get_file_for_serve.
+
+@app.get("/api/files/<session_id>/<path:rel_path>")
+async def serve_file(session_id: str, rel_path: str):
+    """Return a generated file as a binary download."""
+    import mimetypes
+    from file_tools import get_file_for_serve
+    file_path = await asyncio.to_thread(get_file_for_serve, session_id, rel_path)
+    if file_path is None:
+        return {"error": "File not found"}, 404
+    content_type, _ = mimetypes.guess_type(str(file_path))
+    if not content_type:
+        content_type = "application/octet-stream"
+    data = await asyncio.to_thread(file_path.read_bytes)
+    return Response(
+        data,
+        status=200,
+        content_type=content_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="{file_path.name}"',
+            "Content-Length": str(len(data)),
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

@@ -134,6 +134,14 @@ async def stream_response(
 
     # Build RAG-augmented system prompt once per request (cheap — sync embed)
     system_prompt = await asyncio.to_thread(_build_system, user_message)
+    if session_id:
+        system_prompt += (
+            f"\n\n[Work-area session: session_id={session_id!r}. "
+            "When using file tools (list_directory, read_file, write_file, delete_file, "
+            "generate_document), this session_id is automatically scoped — you do NOT pass "
+            "it as a parameter. Files land under work-area/sessions/<session_id>/ and are "
+            "downloadable via the download_url returned by each tool.]"
+        )
 
     # Agentic loop — may run multiple rounds when tools are called.
     while True:
@@ -223,7 +231,8 @@ async def stream_response(
                             on_context(aid, pid)
                         except Exception:  # noqa: BLE001 — context is best-effort
                             logger.debug("on_context callback failed", exc_info=True)
-                result = _sanitize(await asyncio.to_thread(tool_dispatch, tu["name"], tu["input"]))
+                result = _sanitize(await asyncio.to_thread(
+                    tool_dispatch, tu["name"], tu["input"], session_id=session_id))
                 yield _sse("tool_result", {"name": tu["name"], "result": result})
                 tool_results.append({
                     "type": "tool_result",
