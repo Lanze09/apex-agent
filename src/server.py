@@ -259,7 +259,9 @@ async def get_session(session_id: str):
     session = await asyncio.to_thread(memory.get_session, session_id)
     if not session:
         return {"error": "Session not found"}, 404
-    turns = await asyncio.to_thread(memory.load_turns, session_id)
+    # Display shows the FULL transcript (incl. pre-compaction turns). Compaction
+    # only hides older turns from the model, never from the screen.
+    turns = await asyncio.to_thread(memory.load_display_turns, session_id)
     return {"session": session, "turns": turns}
 
 
@@ -498,7 +500,7 @@ def _claim_request(rid) -> dict | None:
         return None
     rows = db_apex.execute_query(
         """SELECT request_id, session_id, user_message, file_data, mime_type,
-                  file_name, ctx_app_id, ctx_page_id, ctx_schema, user_name
+                  file_name, ctx_app_id, ctx_page_id, ctx_schema, user_name, error_msg
            FROM CC_CONVERSION.APAG_CHAT_QUEUE
            WHERE request_id = :rid AND status = 'PROCESSING'""",
         {"rid": rid},
@@ -594,7 +596,9 @@ async def _orphan_sweeper() -> None:
 #     than any legit single step, so it never kills live work.
 
 _STALL_SWEEP_SEC = 60.0
-_STALL_MAX_AGE_SEC = 420
+_STALL_MAX_AGE_SEC = 1200   # 20 min backstop (raised 420→1200): must stay well above the
+                            # in-turn watchdog so a legit long multi-tool turn is never reaped
+                            # server-side before the worker's own stall check can act.
 
 
 def _reset_processing(where_extra: str, params: dict, msg: str) -> int:
@@ -797,7 +801,7 @@ async def chat_stream_endpoint(request_id: int):
 
     def _read():
         rows = _run_query(
-            "SELECT stream_seq,stream_text,stream_tools,status,response,"
+            "SELECT stream_seq,stream_text,stream_tools,status,response,error_msg,"
             "       session_id,ctx_app_id,ctx_page_id,ctx_schema"
             " FROM CC_CONVERSION.APAG_CHAT_QUEUE WHERE request_id=:r",
             {"r": request_id},
@@ -850,7 +854,9 @@ async def chat_stream_endpoint(request_id: int):
             return r[0]["t"] if r else 0
         out["ctx_tokens"] = await asyncio.to_thread(_tok)
     elif status == "ERROR":
-        out["final"] = "Error: " + (row.get("response") or "Processing failed")
+        # Prefer the descriptive failure detail (what step failed + resume hint) written by
+        # the worker; fall back to the old generic text.
+        out["final"] = row.get("error_msg") or ("Error: " + (row.get("response") or "Processing failed"))
     elif seq > last_seq:
         full = row.get("stream_text") or ""
         if frm is not None:

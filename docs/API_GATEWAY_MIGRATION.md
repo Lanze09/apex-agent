@@ -1,29 +1,39 @@
-# Apex Agent — API Gateway migration (target architecture)
+# Apex Agent — API Gateway relay (active architecture)
 
-**Version:** 1.0.1  
-**Last Updated:** July 30, 2026  
+**Version:** 1.1.1  
+**Last Updated:** August 3, 2026  
 
-> **Status: RECOMMENDED ARCHITECTURE.** The OCI API Gateway is now the recommended and target
-> connectivity solution for Apex Agent. The chat backend (`worker.py` + Quart `server.py`) is
-> live on `10.100.1.186:8766`. The ADB is in-subnet but locked to HTTPS-only with cert-trust
-> constraints (`REQUIRE_OUT_HTTPS=Y` and no private-CA trust on serverless ADB), making the
-> API Gateway front door the correct path for APEX/ADB → backend calls. The DB-queue polling
-> design remains the current active implementation; the API Gateway route is the recommended
-> next step once OCI Console access is available.
+> **Status: ACTIVE / DEPLOYED.** As of v1.1.1 the OCI API Gateway relay **is** the live
+> connectivity path for Apex Agent — no longer a proposal or a "next step". The browser reaches
+> the Python backend indirectly: browser → same-origin APEX ON-DEMAND Ajax process →
+> server-side `apex_web_service.make_rest_request` → **OCI API Gateway** → Python
+> **Quart/Hypercorn** async API server (`server.py`, port `5007`). Two platform rules force this
+> shape: (1) a global browser CSP (`default-src 'self'`) forbids the page from calling the
+> gateway directly, so every call is relayed through same-origin APEX; and (2) the ADB is locked
+> to HTTPS-only with cert-trust constraints (`REQUIRE_OUT_HTTPS=Y` and no private-CA trust on
+> serverless ADB), so APEX/ADB can only call **out** through the gateway's DigiCert-trusted cert.
+> The standalone `worker.py` polling daemon is **retired** — the API server now processes turns
+> in-process. `APAG_CHAT_QUEUE` is **retained**, no longer a work queue but the internal
+> streaming buffer the API server writes deltas to and the browser polls (via `APEX_CHAT_STREAM`).
 
 ---
 
-## Why the API Gateway is the preferred design
+## Why the API Gateway — the constraints that shaped it
 
-APEX (App 500) runs a chat UI. The AI logic lives in a Python (Quart) backend on the
-bastion VM at **`10.100.1.186:8766`**. The natural design is: browser → APEX → the backend
-makes the request → returns the reply. That requires APEX/ADB to call **out** to the backend,
-which on Autonomous Database is blocked by two platform rules that cannot be changed:
+APEX (App 500) runs a chat UI. The AI logic lives in a Python **Quart/Hypercorn** backend on the
+bastion VM at **`10.100.1.186:5007`** (`server.py`). The natural design is: browser → APEX → the
+backend makes the request → returns the reply. That requires APEX/ADB to call **out** to the
+backend, which on Autonomous Database is blocked by two platform rules that cannot be changed:
 
 | Attempt | Result |
 |---|---|
-| APEX → `http://10.100.1.186:8766` | `ORA-20987` — `REQUIRE_OUT_HTTPS=Y` is **locked** on ADB (not settable via `APEX_INSTANCE_ADMIN`) |
-| APEX → `https://10.100.1.186:8766` (self-signed) | `ORA-29273 / ORA-01031` — ADB won't trust a self-signed cert (confirmed for `ADMIN` too); no supported way to add a private CA on serverless ADB |
+| APEX → `http://10.100.1.186:5007` | `ORA-20987` — `REQUIRE_OUT_HTTPS=Y` is **locked** on ADB (not settable via `APEX_INSTANCE_ADMIN`) |
+| APEX → `https://10.100.1.186:5007` (self-signed) | `ORA-29273 / ORA-01031` — ADB won't trust a self-signed cert (confirmed for `ADMIN` too); no supported way to add a private CA on serverless ADB |
+
+A third constraint applies on the browser side: a global Content-Security-Policy
+(`default-src 'self'`) forbids the page from issuing a cross-origin `fetch` to the gateway, so
+the browser cannot skip APEX either — every call is relayed **server-side** from a same-origin
+APEX ON-DEMAND process via `apex_web_service.make_rest_request`.
 
 The fix is to reach the backend through an endpoint whose TLS cert ADB **already trusts**.
 Your tenancy already has an **OCI API Gateway** with a DigiCert cert (a public CA ADB trusts):
@@ -36,43 +46,54 @@ note:  APEX_240200 already holds an HTTP network ACL to this host
 
 ---
 
-## Step 1 — Add the route (OCI Console → API Gateway → your gateway → a deployment)
+## Step 1 — The route (OCI Console → API Gateway → the gateway → the deployment)
 
-Create (or add to an existing deployment) a route that forwards to the private backend:
+The deployed route is a **dynamic catch-all** that forwards any `/api/*` path to the private
+backend — one route serves chat, file operations, and downloads:
 
 - **Path:** `/apex-agent/api/{path*}`
-- **Methods:** `GET`, `POST`  (or `ANY`)
+- **Methods:** `ANY` (`GET`, `POST`, `PUT`, `DELETE`)
 - **Backend type:** HTTP
-- **Backend URL:** `http://10.100.1.186:8766/api/${request.path[path]}`
-- (Optional) enable CORS on the deployment if you also want to call it directly from the browser.
+- **Backend URL:** `http://10.100.1.186:5007/api/${request.path[path]}`
+- CORS is **not** enabled — the browser never calls the gateway directly (blocked by the page
+  CSP `default-src 'self'`); all calls are relayed server-side from APEX.
 
-After saving, the Console shows the deployment's **invoke URL**, e.g.:
+Because it is a catch-all, the same route carries every live endpoint, e.g.:
+
+```
+/apex-agent/api/chat/submit              → POST, triggers an in-process turn
+/apex-agent/api/fs/<sid>/{list,mkdir,…}  → per-chat file-system operations
+/apex-agent/api/files/<sid>/<path>       → GET, file download (base64 relay)
+```
+
+The Console shows the deployment's **invoke URL**, e.g.:
 
 ```
 https://mrvnhaijhf6nddsths3sosgaoq.apigateway.us-ashburn-1.oci.customer-oci.com/<deployment-prefix>
 ```
 
-So the full chat endpoint becomes:
+So the full chat-submit endpoint is:
 
 ```
-https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/sync
+https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/submit
 ```
 
 Verify from the VM:
 
 ```bash
 curl -s -X POST \
-  https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/sync \
+  https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/submit \
   -H 'Content-Type: application/json' \
   -d '{"message":"ping"}'
 ```
 
 ---
 
-## Step 2 — Grant CC_CONVERSION a network ACL to the gateway host
+## Step 2 — CC_CONVERSION network ACL to the gateway host (applied)
 
 The page-1 AJAX process runs as the parsing schema **CC_CONVERSION**, so it needs its own ACE
-(APEX_240200's existing ACE does not cover it). Run as **ADMIN**:
+(APEX_240200's existing ACE does not cover it). This grant is **in place**; it was run as
+**ADMIN**:
 
 ```sql
 BEGIN
@@ -93,20 +114,24 @@ END;
 
 ---
 
-## Step 3 — Point the APEX chat process at the gateway (App 500, Page 1)
+## Step 3 — The deployed APEX chat + file relay processes (App 500, Page 1)
 
-Replace the DB-queue `APEX_CHAT_SUBMIT`/`APEX_CHAT_POLL` processes with a single synchronous
-`APEX_CHAT_CALL` (ON_DEMAND / "Ajax Callback") that does the outbound call. Because we now use
-HTTPS to a trusted host, this call succeeds (no `ORA-20987`, no cert error):
+The active `APEX_CHAT_SUBMIT` ON-DEMAND process does two things in one call: it **inserts a
+`PENDING` row into `APAG_CHAT_QUEUE`** (which yields the `request_id` the browser polls) and
+then **relays a trigger** to the API server. Because we now use HTTPS to a trusted host, the
+outbound call succeeds (no `ORA-20987`, no cert error). The API server picks the turn up
+in-process and streams tokens back onto that same queue row:
 
 ```plsql
 DECLARE
   l_body     CLOB;
   l_response CLOB;
 BEGIN
+  -- (elsewhere in the process: INSERT INTO apag_chat_queue (...) RETURNING id INTO l_req_id;)
   apex_json.initialize_clob_output;
   apex_json.open_object;
-  apex_json.write('message', apex_application.g_x01);
+  apex_json.write('message',    apex_application.g_x01);
+  apex_json.write('request_id', l_req_id);
   IF apex_application.g_x02 IS NOT NULL AND LENGTH(TRIM(apex_application.g_x02)) > 0 THEN
     apex_json.write('session_id', apex_application.g_x02);
   END IF;
@@ -117,50 +142,71 @@ BEGIN
   apex_web_service.g_request_headers(1).name  := 'Content-Type';
   apex_web_service.g_request_headers(1).value := 'application/json';
   l_response := apex_web_service.make_rest_request(
-    p_url         => 'https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/sync',
+    p_url         => 'https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/submit',
     p_http_method => 'POST',
     p_body        => l_body
   );
   apex_web_service.g_request_headers.delete;
-  htp.prn(l_response);
+  htp.prn(l_response);   -- returns request_id to the browser; streaming follows via APEX_CHAT_STREAM
 END;
 ```
 
-## Step 4 — Simplify page JS back to request/response
+The **file-workspace** relay processes — `APEX_FS` (dispatcher), `APEX_FS_DOWNLOAD` (base64
+relay), and `APEX_FS_UPLOAD` — use the identical `make_rest_request` pattern against the same
+catch-all route, pointing at `/api/fs/<sid>/…` and `/api/files/<sid>/<path>` respectively.
 
-Replace the submit-then-poll logic in `send()` with a single `apex.server.process('APEX_CHAT_CALL', {x01:text, x02:sId})` call that shows the reply from the response (the `dataType:'json'` handler). Remove the polling loop and `APEX_CHAT_POLL`/`APEX_CHAT_SUBMIT`.
+## Step 4 — Page JS: submit then poll for the stream
 
-## Step 5 — Retire the queue
+The page JS keeps the **submit-then-poll** shape (this is what gives the live-typing effect):
+`send()` calls `apex.server.process('APEX_CHAT_SUBMIT', {x01:text, x02:sId})` to enqueue and
+trigger the turn, stores the returned `request_id`, then polls `APEX_CHAT_STREAM` every ~500 ms
+for new deltas until `STATUS='DONE'`. The browser never queries the DB directly and never calls
+the gateway directly — both the trigger and the poll go through same-origin APEX processes.
 
-Once verified: stop `worker.py`, and (optionally) drop `APAG_CHAT_QUEUE`
-(`work-area/.../\.ddl-dml_rollback/rollback_ddl_*_queue.sql`). The backend can go back to being
-a plain HTTP service (the gateway forwards to `http://10.100.1.186:8766`).
+## Step 5 — Retire the standalone worker (done) — but keep the queue
 
-### Browser-direct alternative (no ADB involved at all)
-If you enable CORS on the gateway deployment, you can skip APEX entirely for the call: have the
-page JS `fetch('https://<gateway-host>/<deployment-prefix>/apex-agent/api/chat/sync', …)`
-directly. Simpler, but you must handle CORS/preflight on the gateway.
+The standalone `worker.py` polling **daemon is retired**: the API server (`server.py`) reuses
+its processing function (`worker._process`) and runs the turn **in-process** when
+`/api/chat/submit` fires. `APAG_CHAT_QUEUE` is **not** dropped — it is repurposed as the
+**streaming buffer**: the API server writes stream deltas to the row and `APEX_CHAT_STREAM`
+reads them back for the browser. The gateway forwards to `http://10.100.1.186:5007/api/*`.
+
+### Why not browser-direct?
+A browser-direct `fetch` to the gateway (with CORS on the deployment) would skip APEX entirely,
+but the global page CSP (`default-src 'self'`) blocks it. The same-origin APEX relay is therefore
+**mandatory**, not optional — which is why CORS is left disabled on the deployment.
 
 ---
 
-## Current design (active): DB-queue polling
+## Superseded design (historical, v1.0.x): standalone worker.py DB-queue polling
 
-No outbound call from ADB. Flow:
+> **Historical — no longer active.** This was the pre-v1.1.1 design, before OCI Console access
+> was available. It is retained here for reference. The queue table survives (as the streaming
+> buffer, see Step 5); the standalone poller does not.
+
+There was no outbound call from ADB. Flow:
 
 ```
 Browser → APEX_CHAT_SUBMIT  → INSERT APAG_CHAT_QUEUE (status=PENDING)
-worker.py (on the VM)       → polls queue via its existing DB connection, runs agent.py,
-                              writes stream_text/stream_seq incrementally (status=DONE)
-Browser → APEX_CHAT_STREAM  → polls queue row, reads stream_text until DONE, renders reply
+worker.py (on the VM)       → polled queue via its own DB connection, ran agent.py,
+                              wrote stream_text/stream_seq incrementally (status=DONE)
+Browser → APEX_CHAT_STREAM  → polled queue row, read stream_text until DONE, rendered reply
 ```
 
-Key files: `src/worker.py` (VM), table `CC_CONVERSION.APAG_CHAT_QUEUE`, processes `APEX_CHAT_SUBMIT` / `APEX_CHAT_STREAM` on App 500 Page 1. This works with only DB + VM access — no OCI Console.
+Key files were: `src/worker.py` (VM), table `CC_CONVERSION.APAG_CHAT_QUEUE`, processes
+`APEX_CHAT_SUBMIT` / `APEX_CHAT_STREAM` on App 500 Page 1. It worked with only DB + VM access —
+no OCI Console. The difference under v1.1.1: `APEX_CHAT_SUBMIT` now also relays a trigger through
+the gateway, and the turn is processed **in-process by `server.py`** rather than by a separate
+polling daemon.
 
-## When to switch
+## Migration status: complete
 
-Switch to the API Gateway design when:
-1. OCI Console access is available to add the route to the existing gateway deployment
-2. The `CC_CONVERSION` network ACL grant (Step 2 above) has been applied by ADMIN
-3. The Quart server (`server.py`) is confirmed running and reachable at `http://10.100.1.186:8766`
+All three prerequisites for the switch are now met, and the migration is **done**:
+1. ✅ OCI Console access was available; the catch-all route is added to the gateway deployment
+2. ✅ The `CC_CONVERSION` network ACL grant (Step 2) has been applied by ADMIN
+3. ✅ The Quart/Hypercorn server (`server.py`) runs and is reachable at `http://10.100.1.186:5007`
 
-The Gateway path uses `/api/chat/sync` (non-streaming, returns full JSON) from APEX PL/SQL, or `/api/chat` (SSE) from browser-direct JavaScript if CORS is enabled on the deployment. Once migrated, `worker.py` can be retired and `APAG_CHAT_QUEUE` dropped (rollback script is under `.ddl-dml_rollback/`).
+The Gateway path carries `/api/chat/submit` (fire-and-return; the turn is processed in-process
+and streamed onto the queue row) plus the file-workspace routes `/api/fs/*` and `/api/files/*`,
+all from APEX PL/SQL via `make_rest_request`. The standalone `worker.py` daemon is retired;
+`APAG_CHAT_QUEUE` is retained as the streaming buffer (not dropped).

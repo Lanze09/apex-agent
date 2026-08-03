@@ -99,6 +99,24 @@ def compact_session(session_id: str) -> bool:
         lines.append(f"[{role_label}]\n{t['content']}")
     transcript = "\n\n---\n\n".join(lines)
 
+    # Fold in the per-action log of the most recent turn(s) so the summary captures
+    # what the agent actually DID (tools, queries, edits) — not just the chat bubbles.
+    # Critical when compaction happens mid-work: the running turn's steps are preserved.
+    try:
+        steps = memory.load_recent_steps(session_id, turns=1)
+    except Exception:
+        steps = []
+    if steps:
+        act_lines = []
+        for s in steps:
+            nm = (s.get("tool_name") or s.get("kind") or "step").strip()
+            stt = s.get("result_status") or ""
+            summ = (s.get("result_summary") or s.get("error_msg") or "")
+            summ = summ.replace("\n", " ")[:220]
+            act_lines.append(f"- {nm} [{stt}]: {summ}")
+        transcript += ("\n\n---\n\n[TOOL ACTIONS IN THE MOST RECENT TURN — "
+                       "what the agent was doing; preserve these]\n" + "\n".join(act_lines))
+
     summary_prompt = (
         "You are a conversation archiver for an Oracle APEX AI assistant. "
         "Summarise the following development conversation into a compact but "
@@ -106,6 +124,8 @@ def compact_session(session_id: str) -> bool:
         "- Every decision made and the reasoning behind it\n"
         "- All findings: table names, column names, page IDs, region IDs, "
         "process names, item names, LOV names\n"
+        "- The tool actions taken in the most recent turn (what was inspected, "
+        "queried, generated, or changed) — see the TOOL ACTIONS section\n"
         "- Errors encountered and how they were resolved\n"
         "- Current task state: what is done, what is in progress, what is next\n"
         "- Important SQL, PL/SQL, or JavaScript snippets\n"
@@ -144,8 +164,12 @@ def compact_session(session_id: str) -> bool:
     )
 
     try:
+        # Keep every turn for on-screen history — just flag them out of the
+        # model's context. The transcript stays visible; the model will now see
+        # the compact summary (inserted below) plus anything sent afterwards.
         db_apex.plsql(
-            "BEGIN DELETE FROM CC_CONVERSION.APAG_TURNS WHERE session_id = :sid; END;",
+            "BEGIN UPDATE CC_CONVERSION.APAG_TURNS "
+            "SET in_context = 'N' WHERE session_id = :sid; END;",
             {"sid": session_id},
         )
         db_apex.plsql(
@@ -158,14 +182,16 @@ def compact_session(session_id: str) -> bool:
             {"ts": now, "sid": session_id},
         )
     except Exception as exc:
-        logger.error("compact_session: DB cleanup failed for %s: %s", session_id, exc)
+        logger.error("compact_session: DB update failed for %s: %s", session_id, exc)
         return False
 
-    memory.save_turn(session_id, "user", user_msg)
-    memory.save_turn(session_id, "assistant", assistant_msg)
+    # The summary pair becomes the new in-context head (in_context='Y').
+    memory.save_turn(session_id, "user", user_msg, in_context="Y")
+    memory.save_turn(session_id, "assistant", assistant_msg, in_context="Y")
 
     logger.info(
-        "compact_session: %s compacted — %d turns → 2, was ~%d input tokens",
+        "compact_session: %s compacted — %d turns archived for display, "
+        "model context reset to summary (was ~%d input tokens)",
         session_id, turn_count, total_tokens,
     )
     return True

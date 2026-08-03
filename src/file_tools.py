@@ -25,6 +25,7 @@ from typing import Any
 
 WORK_AREA_ROOT = Path("/home/idmbe/apex-agent/work-area/sessions")
 _MAX_INLINE_BYTES = 2_000_000  # 2 MB read-inline cap
+_DEFAULT_READ_LINES = 400      # default line-window for read_file (keeps context small)
 
 # Accenture brand palette
 _AC_PURPLE   = "A100FF"
@@ -87,9 +88,10 @@ def list_directory(session_id: str, path: str = "") -> dict:
         root = _session_root(session_id, create=False)
         target = _safe_path(session_id, path, create=False)
         if not target.exists():
-            # Root not yet materialized (no output generated) → empty, not an error.
-            if not path:
-                return {"session_id": session_id, "listing_path": "/",
+            # Root OR a standard folder (generated/scratch/input) not yet materialized →
+            # empty, not an error (so the UI can open generated/ even on a fresh chat).
+            if not path or path.strip("/") in ("generated", "scratch", "input"):
+                return {"session_id": session_id, "listing_path": path or "/",
                         "entries": [], "count": 0}
             return {"error": f"Path not found: {path}"}
         entries: list[dict] = []
@@ -114,8 +116,18 @@ def list_directory(session_id: str, path: str = "") -> dict:
         return {"error": str(exc)}
 
 
-def read_file(session_id: str, path: str) -> dict:
-    """Read a text file from the session workspace."""
+def read_file(session_id: str, path: str,
+              offset: int = 0, limit: int = 0) -> dict:
+    """Read a text file from the session workspace.
+
+    For LARGE files, read a window instead of the whole thing — this keeps the
+    context window small:
+      - offset : 1-based first line to return (default: 1).
+      - limit  : number of lines to return (default: a safe cap).
+    When neither is given and the file is long, only the head is returned with a
+    ``truncated`` flag — use offset/limit or search_file to target what you need,
+    rather than pulling thousands of lines through your context.
+    """
     try:
         target = _safe_path(session_id, path)
         if not target.exists():
@@ -123,26 +135,163 @@ def read_file(session_id: str, path: str) -> dict:
         if not target.is_file():
             return {"error": f"Not a file: {path}"}
         size = target.stat().st_size
-        if size > _MAX_INLINE_BYTES:
+        if size > _MAX_INLINE_BYTES and (offset or limit):
+            pass  # windowed reads of huge files are fine — we slice line-wise below
+        elif size > _MAX_INLINE_BYTES:
             return {
-                "error": f"File too large to read inline ({size:,} bytes).",
+                "error": f"File too large to read whole ({size:,} bytes). "
+                         f"Pass offset/limit to read a window, or use search_file.",
                 "download_url": _dl_url(session_id, path),
             }
         try:
-            content = target.read_text(encoding="utf-8")
+            with target.open("r", encoding="utf-8") as fh:
+                all_lines = fh.readlines()
         except UnicodeDecodeError:
             return {
                 "error": "Binary file — use the download URL to retrieve it.",
                 "download_url": _dl_url(session_id, path),
             }
+        total = len(all_lines)
+        start = max(1, offset or 1)
+        if limit and limit > 0:
+            count = limit
+        elif offset:
+            count = _DEFAULT_READ_LINES
+        else:
+            count = _DEFAULT_READ_LINES if total > _DEFAULT_READ_LINES else total
+        end = min(total, start - 1 + count)
+        window = all_lines[start - 1:end]
+        content = "".join(window)
+        truncated = end < total or start > 1
         return {
             "path": path,
             "size": size,
-            "lines": content.count("\n") + 1,
+            "total_lines": total,
+            "start_line": start,
+            "end_line": end,
             "content": content,
+            "truncated": truncated,
+            **({"note": f"Showing lines {start}-{end} of {total}. "
+                        f"Use offset/limit or search_file for the rest."}
+               if truncated else {}),
         }
     except ValueError as exc:
         return {"error": str(exc)}
+
+
+def search_file(session_id: str, path: str, pattern: str,
+                regex: bool = False, ignore_case: bool = True,
+                max_matches: int = 200, context: int = 0) -> dict:
+    """Grep for a pattern inside a workspace file (or recursively in a folder).
+
+    Returns only the matching lines with their line numbers — never the whole
+    file. This is how you locate the spot to change in a huge extracted file
+    without loading it into context. ``path`` may be a single file or a
+    directory (searched recursively). ``context`` adds N lines around each hit.
+    """
+    try:
+        root = _session_root(session_id, create=False)
+        target = _safe_path(session_id, path or "", create=False)
+        if not target.exists():
+            return {"error": f"Path not found: {path}"}
+        try:
+            rx = re.compile(pattern if regex else re.escape(pattern),
+                            re.IGNORECASE if ignore_case else 0)
+        except re.error as exc:
+            return {"error": f"Bad regex: {exc}"}
+
+        files = [target] if target.is_file() else [
+            p for p in sorted(target.rglob("*")) if p.is_file()
+        ]
+        matches: list[dict] = []
+        scanned = 0
+        for fp in files:
+            if len(matches) >= max_matches:
+                break
+            try:
+                if fp.stat().st_size > _MAX_INLINE_BYTES * 8:
+                    continue
+                lines = fp.read_text(encoding="utf-8").splitlines()
+            except (UnicodeDecodeError, OSError):
+                continue
+            scanned += 1
+            rel = str(fp.relative_to(root))
+            for i, ln in enumerate(lines):
+                if rx.search(ln):
+                    hit = {"file": rel, "line": i + 1, "text": ln[:400]}
+                    if context > 0:
+                        lo = max(0, i - context)
+                        hi = min(len(lines), i + context + 1)
+                        hit["context"] = [
+                            {"line": lo + k + 1, "text": lines[lo + k][:400]}
+                            for k in range(hi - lo)
+                        ]
+                    matches.append(hit)
+                    if len(matches) >= max_matches:
+                        break
+        return {
+            "ok": True,
+            "pattern": pattern,
+            "files_scanned": scanned,
+            "count": len(matches),
+            "truncated": len(matches) >= max_matches,
+            "matches": matches,
+        }
+    except ValueError as exc:
+        return {"error": str(exc)}
+
+
+def edit_file(session_id: str, path: str, old_string: str, new_string: str,
+              replace_all: bool = False) -> dict:
+    """Apply an exact find-and-replace to a workspace file, SERVER-SIDE.
+
+    The file is read, edited, and written back on the server — only the small
+    ``old_string`` / ``new_string`` cross your context, never the file itself.
+    This is what lets you modify a 42,000-line package by carrying just the diff.
+
+    ``old_string`` must match EXACTLY (whitespace included) and, unless
+    ``replace_all`` is true, must be UNIQUE in the file — otherwise the edit is
+    rejected as ambiguous (add surrounding lines to disambiguate).
+    """
+    try:
+        target = _safe_path(session_id, path)
+        if not target.exists():
+            return {"error": f"File not found: {path}"}
+        if not target.is_file():
+            return {"error": f"Not a file: {path}"}
+        if not old_string:
+            return {"error": "old_string must be non-empty."}
+        if old_string == new_string:
+            return {"error": "old_string and new_string are identical — nothing to do."}
+        try:
+            content = target.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            return {"error": "Binary file — cannot edit as text."}
+        occurrences = content.count(old_string)
+        if occurrences == 0:
+            return {"error": "old_string not found. It must match the file exactly, "
+                             "including whitespace. Use search_file to check the exact text."}
+        if occurrences > 1 and not replace_all:
+            return {"error": f"old_string appears {occurrences} times — ambiguous. "
+                             f"Add surrounding lines to make it unique, or pass replace_all=true."}
+        new_content = content.replace(old_string, new_string)
+        target.write_text(new_content, encoding="utf-8")
+        # locate the first change for a small preview
+        idx = new_content.find(new_string)
+        p_start = max(0, idx - 200)
+        p_end = min(len(new_content), idx + len(new_string) + 200)
+        return {
+            "ok": True,
+            "path": path,
+            "replacements": occurrences if replace_all else 1,
+            "size": target.stat().st_size,
+            "download_url": _dl_url(session_id, path),
+            "preview_around_change": new_content[p_start:p_end],
+        }
+    except ValueError as exc:
+        return {"error": str(exc)}
+    except OSError as exc:
+        return {"error": f"Edit failed: {exc}"}
 
 
 def write_file(session_id: str, path: str, content: str,
@@ -154,12 +303,23 @@ def write_file(session_id: str, path: str, content: str,
         mode = "a" if append else "w"
         with target.open(mode, encoding="utf-8") as fh:
             fh.write(content)
-        return {
+        out = {
             "ok": True,
             "path": path,
             "size": target.stat().st_size,
             "download_url": _dl_url(session_id, path),
         }
+        # Auto syntax-check code files (best-effort) so bad code is caught at write time.
+        if not append:
+            try:
+                import code_check as _cc
+                ext = path.rsplit(".", 1)[-1] if "." in path else ""
+                lang = _cc.lang_for_ext(ext)
+                if lang:
+                    out["syntax"] = _cc.check_syntax(content, lang)
+            except Exception:
+                pass
+        return out
     except ValueError as exc:
         return {"error": str(exc)}
     except OSError as exc:

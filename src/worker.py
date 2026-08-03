@@ -163,8 +163,11 @@ _STREAM_FLUSH_SECS  = 0.2   # or after this many seconds (tighter = more constan
 # A running tool (e.g. a big SQL over a huge table) emits no events until it returns,
 # so it gets a generous window; the LLM stream, which should emit tokens steadily, gets
 # a tighter one. Legit long work never trips this — a truly frozen tool/LLM does.
-_STALL_LLM_SECS  = 120   # no LLM token / next tool-start for this long ⇒ stalled
-_STALL_TOOL_SECS = 300   # a single tool running with no result for this long ⇒ stalled
+_STALL_LLM_SECS  = 300   # no LLM token / next tool-start for this long ⇒ stalled
+                         # (raised 120→300: long tool-heavy turns legitimately pause between a
+                         #  tool result and the next model step; 120s was reaping real work when
+                         #  the Azure endpoint briefly slowed — see the 15:01 double-stall.)
+_STALL_TOOL_SECS = 360   # a single tool running with no result for this long ⇒ stalled
 
 _TOOL_LABELS: dict[str, str] = {
     "get_page":            "Reading page {page} of App {app}",
@@ -447,6 +450,37 @@ def _reset_pending(request_id) -> None:
     )
 
 
+def _queue_message(request_id) -> str:
+    """The original user_message (CLOB → str) for a queue row, by request_id."""
+    try:
+        rows = db_apex.execute_query(
+            "SELECT user_message FROM CC_CONVERSION.APAG_CHAT_QUEUE WHERE request_id = :r",
+            {"r": int(request_id)},
+        )
+        return (rows[0].get("user_message") or "") if rows else ""
+    except Exception:
+        return ""
+
+
+def _adopt_retry_checkpoint(session_id: str, user_message: str, rid: str):
+    """Make the (existing) Retry button RESUME instead of restart, with NO new APEX process:
+    when the user re-sends the exact message a failed turn was working on, re-key that turn's
+    RESUMABLE checkpoint to this new request so the loop continues where it left off.
+    Returns the checkpoint (now under `rid`) or None."""
+    cand = memory.latest_resumable_ckpt(session_id)
+    if not cand:
+        return None
+    old_msg = _queue_message(cand["request_id"])
+    if not old_msg.strip() or old_msg.strip() != (user_message or "").strip():
+        return None
+    # Re-key: copy the checkpoint onto this retry's request_id, drop the old one.
+    memory.save_checkpoint(rid, session_id, cand["round_no"], cand["messages_json"],
+                           cand["accumulated_text"], cand["tokens_in"], cand["tokens_out"], "OPEN")
+    if str(cand["request_id"]) != str(rid):
+        memory.clear_checkpoint(cand["request_id"])
+    return memory.load_checkpoint(rid)
+
+
 # ── Processing ────────────────────────────────────────────────────────────────
 
 def _ctx_update(rid, app_id, page_id) -> None:
@@ -505,8 +539,89 @@ def _sync_generate_title(user_message: str) -> str:
         return ""
 
 
+_TM_SEP = "\x1f"  # sentinel separating an assistant turn's text from its tool-marks JSON
+
+
+def _append_marks(text: str, st: dict) -> str:
+    """Persist the turn's tool markers after the text so tool chips can be re-rendered
+    when the chat is reloaded (browser strips at _TM_SEP; the model never sees them —
+    memory.load_turns strips them too)."""
+    marks = st.get("tmarks") or []
+    return text + (_TM_SEP + _json.dumps(marks)) if marks else text
+
+
+def _stopped_turn_summary(rid: str) -> str:
+    """When the user hits Stop, summarise what the turn already accomplished so the NEXT
+    turn (or the next queued chat) can build on it — or discard it if the user changed
+    direction. Reads the per-turn action log."""
+    steps = memory.load_steps(rid) or []
+    if not steps:
+        return "*(Interrupted by the user before any actions completed.)*"
+    lines = []
+    for s in steps[-12:]:
+        nm = (s.get("tool_name") or s.get("kind") or "step").strip()
+        stt = s.get("result_status") or ""
+        summ = (s.get("result_summary") or "")[:160].replace("\n", " ")
+        lines.append(f"- {nm} [{stt}]: {summ}")
+    return ("*(Interrupted by the user.)* Actions already completed in this stopped turn — "
+            "use them if they help the next request, ignore them if the user has changed "
+            "direction:\n" + "\n".join(lines))
+
+
+def _build_resume_note(rid: str, user_message: str, ckpt: dict, prior_error: str | None) -> str:
+    """Orientation appended to the system prompt on resume so the agent knows the goal,
+    what already succeeded, and what failed — and may adapt rather than blindly repeat."""
+    rounds = int(ckpt.get("round_no") or 0)
+    steps = memory.load_steps(rid) or []
+    recent = []
+    for s in steps[-8:]:
+        nm = (s.get("tool_name") or s.get("kind") or "").strip()
+        recent.append(nm if (s.get("result_status") or "ok") == "ok" else f"{nm} (error)")
+    recent_str = ", ".join(recent) if recent else "several steps"
+    reason = (prior_error or "the previous attempt was interrupted").strip()
+    return (
+        "[RESUMING an interrupted turn — continue from where it stopped; do NOT start over.\n"
+        f'Original goal: "{user_message[:500]}".\n'
+        f"Already completed {rounds} tool round(s); their results are in the messages above — "
+        "do NOT repeat them. "
+        f"Recent actions: {recent_str}.\n"
+        f"It stopped because: {reason}.\n"
+        "Pick up from exactly here. If the same step keeps failing, try a different approach "
+        "or explain what is blocking.]"
+    )
+
+
+def _mark_resumable(rid: str, session_id: str, last_ev: str | None,
+                    budget: int, errored: str | None) -> str:
+    """Flag the checkpoint RESUMABLE (if any rounds completed) and return a human-readable
+    failure detail for the error bubble — what the agent was doing and why it stopped."""
+    ckpt = memory.load_checkpoint(rid)
+    rounds = int(ckpt.get("round_no") or 0) if ckpt else 0
+    steps = memory.load_steps(rid) or []
+    last_action = (steps[-1].get("tool_name") or steps[-1].get("kind")).strip() if steps else None
+
+    resume_hint = ""
+    if ckpt and rounds > 0:
+        memory.set_checkpoint_status(rid, "RESUMABLE")
+        resume_hint = f" ✓ {rounds} step(s) completed — Retry resumes from there."
+
+    if errored:
+        where = "a tool call" if last_ev == "tool_start" else "the model's next step"
+        reason = f"the AI service returned an error ({str(errored)[:160]})"
+    elif last_ev == "tool_start":
+        where = f'tool "{last_action}"' if last_action else "a tool call"
+        reason = f"it ran for over {budget}s with no result"
+    else:
+        where = (f'the model\'s next step after "{last_action}"' if last_action
+                 else "the model's response")
+        reason = f"the model went quiet for {budget}s"
+    return f"Stopped while waiting on {where}. Reason: {reason}.{resume_hint}"
+
+
 async def _process(r: dict) -> None:
-    rid = r["request_id"]
+    rid = str(r["request_id"])   # queue request_id is NUMBER; the turn-log tables key on it
+                                 # as VARCHAR2 — bind a string so their index is used and the
+                                 # NUMBER queue columns convert on the bind side.
     user_message = (r["user_message"] or "").strip()
     session_id = (r["session_id"] or "").strip()
     user_name = (r.get("user_name") or "").strip()
@@ -538,8 +653,28 @@ async def _process(r: dict) -> None:
     # that stop + follow-up goes to the same session, not a brand-new one.
     await asyncio.to_thread(_update_queue_session, rid, session_id)
 
+    # ── Resume detection ──────────────────────────────────────────────────────
+    # If this request already has a checkpoint with completed rounds, we are
+    # CONTINUING an interrupted turn (auto-resume or manual Retry). Skip the
+    # fresh-turn prep — no re-compact, no duplicate user-turn save — and seed the
+    # loop from the checkpoint. The checkpoint is self-contained, so it survives a
+    # compaction that happened in between.
+    ckpt = await asyncio.to_thread(memory.load_checkpoint, rid)
+    resuming = bool(ckpt and int(ckpt.get("round_no") or 0) > 0)
+
+    # Manual Retry: the button re-sends the same message. If a failed turn in this session
+    # was working on that exact message, resume it (re-key its checkpoint here) instead of
+    # starting over — no new APEX process required.
+    if not resuming and user_message and not user_message.startswith("__SYSTEM_"):
+        _adopted = await asyncio.to_thread(_adopt_retry_checkpoint, session_id, user_message, rid)
+        if _adopted:
+            ckpt = _adopted
+            resuming = True
+            logger.info("retry-resume: session %s continuing from round %s (rid %s)",
+                        session_id, ckpt.get("round_no"), rid)
+
     # Enforce daily token limit before doing any work
-    if user_name and settings.settings.daily_token_limit > 0:
+    if not resuming and user_name and settings.settings.daily_token_limit > 0:
         used = await asyncio.to_thread(memory.get_today_token_usage, user_name)
         limit = settings.settings.daily_token_limit
         if used >= limit:
@@ -553,8 +688,9 @@ async def _process(r: dict) -> None:
             logger.warning("daily limit hit for user %s (%d / %d)", user_name, used, limit)
             return
 
-    # Auto-compact if the session context window is approaching the threshold
-    if session_id and await asyncio.to_thread(_compact.needs_compact, session_id):
+    # Auto-compact if the session context window is approaching the threshold.
+    # Never when resuming — the resumed turn uses its self-contained checkpoint.
+    if not resuming and session_id and await asyncio.to_thread(_compact.needs_compact, session_id):
         logger.info("auto-compacting session %s before request %s", session_id, rid)
         await asyncio.to_thread(_compact.compact_session, session_id)
 
@@ -613,7 +749,8 @@ async def _process(r: dict) -> None:
             prefix_parts.append(f"[file: {fname}]\n")
     turn_content = "".join(prefix_parts) + user_message
 
-    await asyncio.to_thread(memory.save_turn, session_id, "user", turn_content)
+    if not resuming:
+        await asyncio.to_thread(memory.save_turn, session_id, "user", turn_content)
     await asyncio.to_thread(memory.touch_session, session_id)
 
     # Prepend the user's UI focus selection (if any) as a soft hint
@@ -663,15 +800,50 @@ async def _process(r: dict) -> None:
 
     was_cancelled = False
     stalled = False
+    errored = None
+    budget = _STALL_LLM_SECS
     last_ev = None   # phase tracker: right after a 'tool_start' we're awaiting a tool
     # Manual iteration so we can bound the wait for EACH stream event with a phase-aware
     # budget (NEW-1). If no event arrives within the budget, the turn is hung — abort,
     # cancelling the stuck step, and mark the row ERROR so the UI recovers and the queue
     # advances instead of spinning forever.
-    _agen = stream_response(
-        session_id, hinted_message, history, attachment_blocks, on_context,
-        check_cancel=lambda: _check_cancel_db(rid),
-    )
+    # Action-log + resumable-checkpoint callbacks (best-effort; run off-thread in agent.py)
+    def _on_step(round_no, kind, tool_name, tool_input, result_status, result_summary, started, ended, err):
+        try:
+            memory.save_step(rid, session_id, round_no, kind, tool_name, tool_input,
+                             result_status, result_summary, started, ended, err)
+        except Exception:
+            logger.debug("save_step failed", exc_info=True)
+
+    def _on_checkpoint(round_no, messages_json, acc_text, tin, tout):
+        try:
+            memory.save_checkpoint(rid, session_id, round_no, messages_json, acc_text, tin, tout, "OPEN")
+        except Exception:
+            logger.debug("save_checkpoint failed", exc_info=True)
+
+    if resuming:
+        await asyncio.to_thread(memory.set_checkpoint_status, rid, "OPEN")
+        _prior = ckpt.get("accumulated_text") or ""
+        if _prior:
+            st["all"].append(_prior)   # continue the visible bubble from where it stopped
+        _resume_note = _build_resume_note(
+            rid, user_message, ckpt, (r.get("error_msg") or "").strip() or None)
+        logger.info("RESUMING request %s from round %s", rid, ckpt.get("round_no"))
+        _agen = stream_response(
+            session_id, hinted_message, [], None, on_context,
+            check_cancel=lambda: _check_cancel_db(rid),
+            on_step=_on_step, on_checkpoint=_on_checkpoint,
+            resume_messages=_json.loads(ckpt["messages_json"]),
+            resume_text=ckpt.get("accumulated_text") or "",
+            resume_round=int(ckpt.get("round_no") or 0),
+            resume_note=_resume_note,
+        )
+    else:
+        _agen = stream_response(
+            session_id, hinted_message, history, attachment_blocks, on_context,
+            check_cancel=lambda: _check_cancel_db(rid),
+            on_step=_on_step, on_checkpoint=_on_checkpoint,
+        )
     try:
         while True:
             budget = _STALL_TOOL_SECS if last_ev == "tool_start" else _STALL_LLM_SECS
@@ -706,13 +878,29 @@ async def _process(r: dict) -> None:
             elif ev_type == "cancelled":
                 was_cancelled = True
                 await _flush(force=True, new_tools=None)
+
+            elif ev_type == "error":
+                # API error mid-turn — treat like a stall: keep the checkpoint, mark resumable.
+                errored = ev.get("message") or "unknown error"
+                break
     finally:
         await _agen.aclose()
 
-    if stalled:
-        await asyncio.to_thread(
-            _fail, rid,
-            "The response stalled (no activity for a long time) and was stopped. Please try again.")
+    if stalled or errored:
+        # Preserve progress: flag the checkpoint RESUMABLE + build a readable "what failed" detail.
+        detail = await asyncio.to_thread(
+            _mark_resumable, rid, session_id, last_ev, budget, errored)
+        _ck = await asyncio.to_thread(memory.load_checkpoint, rid)
+        if _ck and _ck.get("auto_resumed") == "N" and int(_ck.get("round_no") or 0) > 0:
+            # Transparent AUTO-RESUME (once): mark it used and put the row back to PENDING.
+            # The self-healing sweeper re-claims it and _process resumes from the checkpoint —
+            # the user never sees an error on the first interruption.
+            await asyncio.to_thread(memory.set_checkpoint_status, rid, "RESUMABLE", "Y")
+            await asyncio.to_thread(_reset_pending, rid)
+            logger.info("auto-resuming request %s once (transparent, via sweeper)", rid)
+            return
+        # Auto-resume already used (or nothing to resume) → surface the error + Retry.
+        await asyncio.to_thread(_fail, rid, detail)
         return
 
     # Final flush — carry the full tool-marker list (offsets stay valid)
@@ -728,7 +916,7 @@ async def _process(r: dict) -> None:
     if text:
         await asyncio.to_thread(
             memory.save_turn, session_id, "assistant",
-            text, run["input_tokens"], run["output_tokens"],
+            _append_marks(text, st), run["input_tokens"], run["output_tokens"],
         )
         # Update per-user weekly / monthly usage summary tables
         if user_name:
@@ -745,10 +933,23 @@ async def _process(r: dict) -> None:
     elif was_cancelled:
         # Save partial text (or a placeholder) so the next user message isn't consecutive.
         # Without this, history has [user, user] which breaks Claude's context window.
+        # #8: also fold in what the stopped turn accomplished, so the next turn can pick it
+        # up if relevant (or discard it if the user changed direction).
         partial = "".join(st["all"]).strip()
-        save_text = (partial + "\n\n*(— interrupted)*") if partial else "*(interrupted)*"
-        await asyncio.to_thread(memory.save_turn, session_id, "assistant", save_text, 0, 0)
-        logger.info("saved interrupted assistant turn for request %s", rid)
+        summary = await asyncio.to_thread(_stopped_turn_summary, rid)
+        save_text = (partial + "\n\n" + summary) if partial else summary
+        await asyncio.to_thread(memory.save_turn, session_id, "assistant",
+                                _append_marks(save_text, st), 0, 0)
+        logger.info("saved interrupted assistant turn (with action summary) for request %s", rid)
+
+    # Turn finished (or was cancelled) — the checkpoint is no longer needed. Clear it
+    # and prune the action log to the last 3 turns per session so the tables stay small.
+    if session_id:
+        try:
+            await asyncio.to_thread(memory.clear_checkpoint, rid)
+            await asyncio.to_thread(memory.prune_turn_logs, session_id, 3)
+        except Exception:
+            logger.debug("checkpoint cleanup/prune failed", exc_info=True)
 
     await asyncio.to_thread(_finish, rid, session_id, text or "(no response)")
     logger.info("done request %s (%d in / %d out tokens)",

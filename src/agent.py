@@ -22,6 +22,25 @@ from tools import TOOL_SCHEMAS, dispatch as tool_dispatch
 
 logger = logging.getLogger(__name__)
 
+
+def _ts() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def _blocks_to_dicts(content) -> list[dict]:
+    """Convert an assistant message's content blocks (SDK objects) to plain dicts so
+    the messages[] array stays JSON-serializable (for checkpointing) and valid to
+    replay on resume. Only text and tool_use blocks appear in assistant turns."""
+    out: list[dict] = []
+    for b in content:
+        bt = getattr(b, "type", None)
+        if bt == "text":
+            out.append({"type": "text", "text": b.text})
+        elif bt == "tool_use":
+            out.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
+    return out
+
+
 # ── Claude client ─────────────────────────────────────────────────────────────
 
 def _build_client() -> anthropic.Anthropic:
@@ -49,12 +68,15 @@ def _build_client() -> anthropic.Anthropic:
             mod = __import__(cls_path[0], fromlist=[cls_path[1]])
             cls = getattr(mod, cls_path[1])
             logger.info("apex-agent: using %s.%s", *cls_path)
-            return cls(api_key=_s.settings.api_key, base_url=base_url)
+            # max_retries: ride out transient 429s / 5xx with the SDK's exponential
+            # backoff (honours Retry-After) instead of failing the turn. Raised from
+            # the default 2 so brief Azure Foundry rate-limit blips self-heal.
+            return cls(api_key=_s.settings.api_key, base_url=base_url, max_retries=4)
         except (ImportError, AttributeError):
             continue
 
     logger.info("apex-agent: using anthropic.Anthropic with custom base_url")
-    return anthropic.Anthropic(api_key=_s.settings.api_key, base_url=base_url)
+    return anthropic.Anthropic(api_key=_s.settings.api_key, base_url=base_url, max_retries=4)
 
 
 _client: anthropic.Anthropic | None = None
@@ -113,6 +135,12 @@ async def stream_response(
     attachment_blocks: list[dict] | None = None,
     on_context=None,
     check_cancel=None,
+    on_step=None,
+    on_checkpoint=None,
+    resume_messages: list[dict] | None = None,
+    resume_text: str | None = None,
+    resume_note: str | None = None,
+    resume_round: int = 0,
 ) -> AsyncGenerator[str, None]:
     """Yield SSE strings for the full agentic response to user_message.
 
@@ -120,17 +148,29 @@ async def stream_response(
     attachment_blocks: optional Anthropic content blocks (image/document/text)
         built from a user-uploaded file. Treated as untrusted data by the model
         (see the security rule in the system prompt).
+    on_step(round_no, kind, tool_name, tool_input_json, result_status, result_summary,
+        started_at, ended_at, error): sync callback per tool round → action log.
+    on_checkpoint(round_no, messages_json, accumulated_text, tokens_in, tokens_out):
+        sync callback at each clean tool-round boundary → resumable checkpoint.
+    resume_messages/resume_text/resume_round: when set, continue an interrupted turn from
+        a saved checkpoint instead of rebuilding from history (tools already run are NOT repeated).
+    resume_note: short orientation text appended to the system prompt on resume.
     """
     client = _get_client()
-    if attachment_blocks:
-        user_content: object = [{"type": "text", "text": user_message}] + attachment_blocks
+    if resume_messages:
+        messages: list[dict] = list(resume_messages)
+        accumulated_text = resume_text or ""
     else:
-        user_content = user_message
-    messages: list[dict] = list(history) + [{"role": "user", "content": user_content}]
+        if attachment_blocks:
+            user_content: object = [{"type": "text", "text": user_message}] + attachment_blocks
+        else:
+            user_content = user_message
+        messages = list(history) + [{"role": "user", "content": user_content}]
+        accumulated_text = ""
 
-    accumulated_text = ""
     input_tokens = 0
     output_tokens = 0
+    round_no = resume_round
 
     # Build RAG-augmented system prompt once per request (cheap — sync embed)
     system_prompt = await asyncio.to_thread(_build_system, user_message)
@@ -142,6 +182,8 @@ async def stream_response(
             "it as a parameter. Files land under work-area/sessions/<session_id>/ and are "
             "downloadable via the download_url returned by each tool.]"
         )
+    if resume_note:
+        system_prompt += "\n\n" + resume_note
 
     # Agentic loop — may run multiple rounds when tools are called.
     while True:
@@ -218,6 +260,7 @@ async def stream_response(
 
         if stop_reason == "tool_use" and tool_uses:
             # Dispatch tools and loop
+            round_no += 1
             tool_results = []
             for tu in tool_uses:
                 yield _sse("tool_start", {"name": tu["name"], "input": tu["input"]})
@@ -231,6 +274,7 @@ async def stream_response(
                             on_context(aid, pid)
                         except Exception:  # noqa: BLE001 — context is best-effort
                             logger.debug("on_context callback failed", exc_info=True)
+                _started = _ts()
                 result = _sanitize(await asyncio.to_thread(
                     tool_dispatch, tu["name"], tu["input"], session_id=session_id))
                 yield _sse("tool_result", {"name": tu["name"], "result": result})
@@ -239,10 +283,35 @@ async def stream_response(
                     "tool_use_id": tu["id"],
                     "content": json.dumps(result),
                 })
+                # Action log (best-effort): one row per tool call
+                if on_step:
+                    _err = None
+                    if isinstance(result, dict):
+                        if result.get("error"):
+                            _err = str(result["error"])
+                        elif result.get("ok") is False:
+                            _err = str(result.get("error") or "failed")
+                    try:
+                        await asyncio.to_thread(
+                            on_step, round_no, "tool", tu["name"],
+                            json.dumps(tu["input"])[:8000],
+                            ("error" if _err else "ok"),
+                            json.dumps(result)[:8000], _started, _ts(), _err)
+                    except Exception:
+                        logger.debug("on_step callback failed", exc_info=True)
 
-            # Append assistant turn (with tool_use blocks) + tool results to messages
-            messages.append({"role": "assistant", "content": final_msg.content})
+            # Append assistant turn (tool_use blocks, as dicts) + tool results to messages
+            messages.append({"role": "assistant", "content": _blocks_to_dicts(final_msg.content)})
             messages.append({"role": "user", "content": tool_results})
+
+            # Checkpoint at this clean boundary (best-effort): the turn can resume from here
+            if on_checkpoint:
+                try:
+                    await asyncio.to_thread(
+                        on_checkpoint, round_no, json.dumps(messages),
+                        accumulated_text, input_tokens, output_tokens)
+                except Exception:
+                    logger.debug("on_checkpoint callback failed", exc_info=True)
 
             # Check for cancellation between tool rounds
             if check_cancel:

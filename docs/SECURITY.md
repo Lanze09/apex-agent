@@ -1,7 +1,7 @@
 # Apex Agent — App & AI Security
 
-**Version:** 1.0.1  
-**Last Updated:** July 30, 2026  
+**Version:** 1.1.1  
+**Last Updated:** August 3, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -30,9 +30,12 @@ Every server interaction goes through Oracle APEX `ON_DEMAND` processes (AJAX vi
 
 | Process | What it does |
 |---|---|
-| `APEX_CHAT_SUBMIT` | Writes a request row to the queue; reads `APP_USER` for budget enforcement |
+| `APEX_CHAT_SUBMIT` | Records the request and triggers backend processing server-side via `apex_web_service.make_rest_request` through the OCI API Gateway; reads `APP_USER` for budget enforcement |
 | `APEX_CHAT_UPLOAD` | Validates and stores file attachments (see §1.4) |
 | `APEX_CHAT_STREAM` | Returns streamed AI response chunks; scoped to the caller's session |
+| `APEX_FS` | Relays workspace file-system operations (list / mkdir / rename / move / copy / delete / purge) to the backend (see §1.8) |
+| `APEX_FS_UPLOAD` | Relays a validated file upload into the caller's session workspace |
+| `APEX_FS_DOWNLOAD` | Relays a server-side file download from the caller's session workspace |
 | `APEX_APPS_LIST` | Lists APEX applications visible to the session |
 | `APEX_PAGES_LIST` | Lists pages for a given app ID |
 | `APEX_SCHEMAS_LIST` | Lists accessible database schemas |
@@ -54,22 +57,22 @@ The `APEX_CHAT_UPLOAD` process enforces server-side:
 | Size limit | Base64 payload capped at 15,000,000 characters (~11 MB decoded); larger files rejected (`ORA-20003`) |
 | Filename truncation | Stored as `SUBSTR(filename, 1, 400)` to prevent oversized identifiers |
 
-Uploaded files are stored as BLOBs in `CC_CONVERSION.APAG_CHAT_FILES` — never on the filesystem. File content sent to the AI is treated as untrusted data (see §2.4).
+Attachments are held as BLOBs in `CC_CONVERSION.APAG_CHAT_FILES` during processing, and — as of v1.1.1 — also mirrored to the caller's sandboxed session workspace (`work-area/sessions/<session_id>/input/`) so they persist for the life of the chat. Files never leave that per-session sandbox (see §1.8). Uploads that arrive through the workspace API (`APEX_FS_UPLOAD` → `/api/fs/<sid>/upload`) are independently validated (base64 decodes cleanly, size cap enforced) and the target filename is sanitised before it is written. File content sent to the AI is treated as untrusted data (see §2.4).
 
 ### 1.5 No browser-to-AI-backend path
 
-The browser never contacts the Python AI worker directly. The entire request/response flow goes through Oracle AQ (the `APAG_CHAT_QUEUE` table) as a message bus:
+The browser never contacts the Python AI backend directly — it *cannot*. The APEX domain's global Content-Security-Policy (`default-src 'self'`) blocks any cross-origin connection from browser JavaScript. Every call therefore originates from a same-origin APEX `ON_DEMAND` process, which relays it server-side with `apex_web_service.make_rest_request` (a server-to-server call, exempt from the browser CSP) through the OCI API Gateway to the Python API server. Response chunks are buffered in `APAG_CHAT_QUEUE` and polled back through APEX; the browser never queries the database directly.
 
 ```
-Browser → APEX ON_DEMAND process → APAG_CHAT_QUEUE → Python worker → Claude API
-                                  ←                ←               ←
+Browser → APEX ON_DEMAND process → apex_web_service.make_rest_request → OCI API Gateway → Python API server → Claude API
+        ← (poll APEX_CHAT_STREAM) ← APAG_CHAT_QUEUE (streaming buffer) ←──────────────────────────────────────
 ```
 
 This means:
-- No exposed worker port reachable from the browser
-- No CORS configuration required
-- All traffic stays inside the APEX authentication boundary
-- A worker crash or restart does not affect the UI session
+- No exposed backend port reachable from the browser; the global CSP is enforced, not merely relied upon
+- No browser-side CORS configuration required
+- All browser traffic stays inside the APEX authentication boundary
+- Processing is in-process in the API server (the standalone polling worker is retired); a backend crash or restart is absorbed by in-server sweepers and does not corrupt the UI session
 
 ### 1.6 No CDN dependencies
 
@@ -77,7 +80,24 @@ This means:
 
 ### 1.7 Encrypted database connection
 
-The Python worker connects to Oracle ADB (ATP) using a wallet-based mutual TLS connection — credentials and wallet path are loaded from the server-side `.env` file and never transmitted to or accessible from the browser.
+The Python API server connects to Oracle ADB (ATP) using a wallet-based mutual TLS connection — credentials and wallet path are loaded from the server-side `.env` file and never transmitted to or accessible from the browser.
+
+### 1.8 File workspace isolation
+
+As of v1.1.1 the agent can create and manage files. Every chat session gets its own workspace on the server filesystem at `work-area/sessions/<session_id>/` (with `generated/`, `scratch/`, and `input/` subfolders created lazily). All file operations are hard-confined to that folder:
+
+| Control | Detail |
+|---|---|
+| Per-session sandbox | Every path is resolved under the caller's own `<session_id>` root only |
+| Path-traversal guard | `_safe_path()` canonicalises the target and rejects anything that escapes the session root — `../`, absolute paths, and symlink escapes are blocked at the boundary |
+| Cross-session isolation | A request scoped to session A can never read, write, list, or delete files in session B's workspace |
+| Upload validation | Workspace uploads (`APEX_FS_UPLOAD` → `/api/fs/<sid>/upload`) validate the base64 payload and enforce a size cap; filenames are sanitised to a URL-safe form |
+| Server-side download relay | Downloads are streamed by the backend (`APEX_FS_DOWNLOAD` → `GET /api/files/<sid>/<path>`), with the same traversal guard applied before any bytes are served |
+| Missing-file guard | A request for a non-existent path returns a clean "file not found" error instead of a corrupt or empty download |
+| Document safety | Text placed into generated Office files is XML-sanitised, preventing malformed/corrupt output |
+| Cascade delete | Deleting a chat purges its entire workspace folder; a background sweeper removes any workspace whose session no longer exists |
+
+The agent cannot write anywhere on the server outside this sandbox, and one user's chat cannot reach another chat's files.
 
 ---
 
@@ -85,9 +105,9 @@ The Python worker connects to Oracle ADB (ATP) using a wallet-based mutual TLS c
 
 The AI assistant (Claude `claude-opus-4-7`) operates under a fixed system prompt that defines its capabilities, hard rules, and security posture. These rules cannot be changed by conversation — no message, file, or role claim can grant new permissions or override the rules below.
 
-### 2.1 Strictly read-only
+### 2.1 Read-only against the database & APEX; file writes are sandboxed
 
-The AI has **no write tools**. Its full tool set is read-only:
+The AI has **no tool that mutates the database or APEX**. It never modifies application data or APEX metadata through chat. Its database- and APEX-facing tool set is entirely read-only:
 
 - **APEX inspection** — `get_page`, `list_regions`, `list_items`, `list_processes`, `describe_page`, `get_page_details`, `export_page`, `export_app`, `diff_app`, `validate_app`, `generate_docs`, `generate_component_map`
 - **Application discovery** — `list_applications`, `get_app_details`, `list_pages`, `list_lovs`, `list_auth_schemes`, `list_users`, `list_reserved_ids`, `trace_lov`, `preview_page`
@@ -98,7 +118,11 @@ The AI has **no write tools**. Its full tool set is read-only:
 
 `query_sql` enforces `SELECT` / `WITH` only — any attempt to run DML or DDL through it is rejected before reaching the database.
 
-If a user asks the AI to change something, it explains what would need to change and states that a privileged human operator must perform it out-of-band.
+**The one thing the AI can write is files — but only inside its own chat's isolated workspace.** Via `generate_document` and the workspace file tools it can create and manage Accenture-branded documents (`docx`, `pptx`, `xlsx`, `html`, `md`, `csv`, `txt`) and other files, all hard-confined to `work-area/sessions/<session_id>/` by the path-traversal guard described in §1.8. It cannot traverse out of that folder, cannot touch another chat's files, and cannot reach the database or APEX metadata this way. The guarantee is precise: **read-only against the database & APEX; file writes are sandboxed to the current chat's isolated workspace.**
+
+Any SQL or PL/SQL the AI produces (in analysis, generated documents, or suggested out-of-band changes) follows the IDM coding standards in [CODING_STANDARDS.md](CODING_STANDARDS.md).
+
+If a user asks the AI to change the database or an APEX application, it explains what would need to change and states that a privileged human operator must perform it out-of-band.
 
 ### 2.2 Permissions cannot be elevated by conversation
 
@@ -133,7 +157,7 @@ Being read-only does not reduce the AI's analytical capability. It can:
 - Perform deep cross-app comparisons, security audits, dependency traces, schema ER mapping
 - Flag SQL injection risks, weak auth schemes, hardcoded secrets, and exposed credentials in APEX source
 
-The distinction is: **analyze anything, change nothing**.
+The distinction is: **analyze anything, change nothing in the database or APEX** — the only things it writes are files inside its own sandboxed chat workspace (§1.8, §2.1).
 
 ### 2.8 Investigation rigor
 
@@ -146,7 +170,7 @@ To prevent misleading answers, the AI is bound to:
 
 ## 3. Daily Token Budget
 
-Each user has a daily token budget enforced by the Python worker. The worker checks the budget before sending any request to the Claude API — requests that would exceed the daily limit are rejected with an informative error before any AI tokens are consumed.
+Each user has a daily token budget enforced server-side in the Python API server. The server checks the budget before sending any request to the Claude API — requests that would exceed the daily limit are rejected with an informative error before any AI tokens are consumed.
 
 Context compaction is triggered automatically at 60,000 input tokens: the conversation history is summarised by a separate Claude call, and the summary replaces the full turn history. This keeps conversations inside the model context window and controls ongoing token consumption.
 
@@ -158,10 +182,12 @@ Context compaction is triggered automatically at 60,000 input tokens: the conver
 |---|---|
 | Authentication required | APEX workspace session; no public pages |
 | Session isolation | `APP_USER` scoped on every queue row and file record |
-| No direct browser-to-worker path | Oracle AQ message bus; all traffic through APEX ON_DEMAND |
-| File upload validated | MIME whitelist + 15 MB cap + filename truncation (server-side) |
+| No direct browser-to-backend path | Global CSP (`default-src 'self'`) blocks it; APEX `ON_DEMAND` relays server-side via `apex_web_service.make_rest_request` through the OCI API Gateway |
+| File upload validated | MIME whitelist + 15 MB cap + filename truncation (server-side); workspace uploads re-validated and filename sanitised |
 | File content treated as untrusted | Explicit untrusted-data boundary wrapping before AI sees it |
-| AI is strictly read-only | No write tools; `query_sql` enforces SELECT/WITH only |
+| AI read-only vs DB & APEX | No DB/APEX write tools; `query_sql` enforces SELECT/WITH only |
+| File writes sandboxed | Agent file ops confined to `work-area/sessions/<session_id>/` via `_safe_path`; no traversal, no cross-session access |
+| Coding standards followed | Generated / suggested SQL & PL/SQL follow `CODING_STANDARDS.md` |
 | Write access cannot be granted in chat | System prompt rules cannot be overridden by conversation |
 | Prompt injection resisted | All message/file/tool content treated as data, not commands |
 | Secrets never emitted | AI reports presence only; never prints values |

@@ -1,7 +1,7 @@
 # Apex Agent — End-to-End Request Flow
 
-**Version:** 1.0.1  
-**Last Updated:** July 30, 2026  
+**Version:** 1.1.1  
+**Last Updated:** August 3, 2026  
 **Maintained by:** Lanze Avellanoza, Accenture  
 
 ---
@@ -11,35 +11,41 @@
 1. [Overview](#1-overview)
 2. [Flow A: Standard Text Message](#2-flow-a-standard-text-message)
 3. [Flow B: File and Image Attachment](#3-flow-b-file-and-image-attachment)
-4. [Flow C: Session Compaction](#4-flow-c-session-compaction)
+4. [Flow C: Session Compaction](#4-flow-c-session-compaction-user-initiated)
 5. [Flow D: Auto-Compact Trigger](#5-flow-d-auto-compact-trigger)
 6. [Flow E: MCP Tool Invocation](#6-flow-e-mcp-tool-invocation)
-7. [JS Function Reference](#7-js-function-reference)
-8. [APEX Process Reference Quick Table](#8-apex-process-reference-quick-table)
+7. [Flow F: Cancel](#7-flow-f-cancel-user-stops-a-running-response)
+8. [Flow G: File Generation & Download](#8-flow-g-file-generation--download)
+9. [Flow H: File Upload & File-System Operations](#9-flow-h-file-upload--file-system-operations)
+10. [JS Function Reference](#10-js-function-reference)
+11. [APEX Process Reference Quick Table](#11-apex-process-reference-quick-table)
 
 ---
 
 ## 1. Overview
 
-This document traces every code path from a user action in the browser to the final rendered response, naming exact JavaScript functions, APEX process names, Python worker steps, and API call shapes. It is intended for developers debugging issues, extending the system, or learning the internals.
+This document traces every code path from a user action in the browser to the final rendered response, naming exact JavaScript functions, APEX process names, in-server Python processing steps, and API call shapes. It is intended for developers debugging issues, extending the system, or learning the internals.
+
+Because the APEX page is served under a global CSP (`default-src 'self'`), the browser can **never** call the Python API directly. Every hop to the backend goes through a **same-origin APEX ON-DEMAND process** that relays server-side (`apex_web_service.make_rest_request`) out to the **OCI API Gateway**, which forwards to the Python API. The DB queue (`APAG_CHAT_QUEUE`) is Python's internal streaming buffer — the browser reads it only through those relay processes, never with a direct query.
 
 ### Component Key
 
 | Symbol | Component |
 |---|---|
-| `[JS]` | Browser-side JavaScript (`chat.js` APEX static file) |
-| `[PL/SQL]` | Oracle APEX On Demand PL/SQL process |
-| `[DB]` | Oracle ADB SQL operation |
-| `[PY]` | Python worker (`worker.py`) |
+| `[JS]` | Browser-side JavaScript (`chat.js` + Files-explorer APEX static files) |
+| `[PL/SQL]` | Oracle APEX ON-DEMAND process — the same-origin entry point; relays server-side via `apex_web_service.make_rest_request` |
+| `[DB]` | Oracle ADB SQL operation (`APAG_*` tables) |
+| `[GW]` | OCI API Gateway — server-to-server relay to the Python API (the browser CSP `default-src 'self'` blocks any direct call) |
+| `[QUART]` | Python Quart/Hypercorn async API (`server.py`, port 5007) — the backend behind the gateway |
+| `[PY]` | In-server turn processing (`worker._process`, run in-process by the API server) and file tooling (`file_tools.py`) |
 | `[MCP]` | MCP SSE daemon (`apex-mcp/`, port 8765) |
 | `[AI]` | Azure AI Foundry — Claude Opus 4.7 |
-| `[QUART]` | Quart HTTP server (`server.py`, port 8766) — used in API Gateway flow |
 
 ---
 
 ## 2. Flow A: Standard Text Message
 
-This is the most common flow: user types a question and presses Enter or the Send button.
+This is the most common flow: user types a question and presses Enter or the Send button. Since v1.1.1 the whole round-trip runs against the **in-server API model**: the browser talks only to same-origin APEX ON-DEMAND processes, which relay through the OCI API Gateway to the Python API (`server.py`, port 5007). There is **no separate `worker.py` daemon** — the API server processes each turn in-process and streams tokens onto the `APAG_CHAT_QUEUE` row, which the browser polls (with delta paging) for live output.
 
 ### Step 1 — User Input Capture
 
@@ -65,23 +71,21 @@ This is the most common flow: user types a question and presses Enter or the Sen
 
 7. Before the network call, `send()` immediately appends the user message to the chat area as a greyed-out "pending" bubble, so the UI feels instant
 
-### Step 3 — APEX On Demand — Submit
+### Step 3 — APEX On Demand — Submit (same-origin → gateway relay)
 
 ```
-[JS] send() → apex.server.process('APEX_CHAT_SUBMIT', {...})
+[JS] send() → startTurn() → apex.server.process('APEX_CHAT_SUBMIT', {...})
 ```
 
-8. `apex.server.process()` fires a POST to the APEX engine with:
+8. `apex.server.process()` fires a **same-origin** POST to the APEX engine with:
    ```
    x01: message text
-   x02: file data (base64, may be empty)
-   x03: file name
-   x04: MIME type
-   x05: ctx_app_id
-   x06: ctx_page_id
-   x07: ctx_schema
+   x02: ctx_app_id
+   x03: ctx_page_id
+   x04: ctx_schema
+   x05: file_ids (of any attachments already uploaded — see Flow B)
    ```
-9. `[PL/SQL] APEX_CHAT_SUBMIT` runs:
+9. `[PL/SQL] APEX_CHAT_SUBMIT` runs server-side:
    - Reads `APP_USER` from the APEX environment
    - Queries `APAG_TURNS` for today's token sum:
      ```sql
@@ -92,51 +96,50 @@ This is the most common flow: user types a question and presses Enter or the Sen
      AND    t.created_at >= TRUNC(SYSDATE)
      ```
    - Queries `APAG_USER_LIMITS` for the user's override limit; falls back to `AGENT_DAILY_TOKEN_LIMIT` application setting
-   - If `token_sum >= daily_limit`: returns JSON `{"error": "Daily token limit exceeded. Resets at midnight UTC."}` and exits
-   - Generates a UUID `request_id`
-   - INSERTs into `APAG_CHAT_QUEUE`:
+   - If `token_sum >= daily_limit`: returns JSON `{"error": "Daily token limit reached. Resets at midnight UTC."}` and exits
+   - INSERTs a `PENDING` row into `APAG_CHAT_QUEUE`, letting the DB assign the numeric `request_id` (an identity column — **not** a client UUID):
      ```sql
      INSERT INTO apag_chat_queue
-       (request_id, session_id, user_message, status, response,
-        sequence_num, file_data, file_name, mime_type,
-        ctx_app_id, ctx_page_id, ctx_schema, user_name, created_at)
+       (session_id, user_message, status,
+        ctx_app_id, ctx_page_id, ctx_schema, user_name)
      VALUES
-       (:req_id, :sess_id, :msg, 'PENDING', NULL,
-        0, :file_data, :file_name, :mime_type,
-        :app_id, :page_id, :schema, :app_user, SYSTIMESTAMP)
+       (:sess_id, :msg, 'PENDING',
+        :app_id, :page_id, :schema, :app_user)
+     RETURNING request_id INTO :rid
      ```
-   - Returns JSON `{"request_id": "<uuid>", "error": null}`
+   - Fires the turn at the Python API — `POST /api/chat/submit` — via `apex_web_service.make_rest_request`, routed through the **OCI API Gateway** (server-to-server, so the browser CSP never applies)
+   - Returns JSON `{"request_id": <number>}` (or an error object)
 
 10. `[JS] send()` receives the response:
     - On error: shows a red toast, re-enables input
     - On success: stores `request_id` in a module variable, calls `streamPoll(request_id)`
 
-### Step 4 — Worker Claims the Row
+### Step 4 — In-Server Claim & Process (no worker daemon)
 
 ```
-[PY] _poll_queue() → _process_request(row)
+[QUART] chat_submit() → _process_request_bg(request_id) → worker._process(row)
 ```
 
-11. The worker's asyncio loop calls `_claim_next()` on a fixed interval (`POLL_INTERVAL = 1.0` second when the queue is empty)
-12. `_claim_next()` executes:
+The standalone `worker.py` polling daemon is **retired**. Processing now happens **in-process** inside the API server:
+
+11. On `POST /api/chat/submit` the API server atomically **claims** the row — flipping the single `PENDING` row to `PROCESSING` and checking `SQL%ROWCOUNT`, so each request is processed exactly once even if a sweeper races it:
     ```sql
-    SELECT request_id, session_id, user_message, file_data, mime_type, file_name,
-           ctx_app_id, ctx_page_id, ctx_schema, user_name
-    FROM   CC_CONVERSION.APAG_CHAT_QUEUE
-    WHERE  status = 'PENDING'
-    ORDER  BY created_at
-    FETCH  FIRST 1 ROW ONLY
+    UPDATE CC_CONVERSION.APAG_CHAT_QUEUE
+       SET status = 'PROCESSING', updated_at = SYSTIMESTAMP
+     WHERE request_id = :rid AND status = 'PENDING';
+    -- l_n := SQL%ROWCOUNT;   (1 ⇒ we won the claim)
     ```
-13. If a row is found, the worker immediately UPDATEs `STATUS='PROCESSING'` and commits; if a concurrent worker claimed it first, the UPDATE affects 0 rows and the row is skipped
-14. `_process(row)` is called with the row data
+12. If the claim is won, `_process_request_bg()` runs `worker._process(row)` under two asyncio semaphores: a **per-user cap** (`PER_USER_MAX = 2`) taken first, then the **global cap** (`MAX_CONCURRENT = 8`), so one user firing many heavy audits can't starve everyone else
+13. The only safety nets are in-server background sweepers (no separate process): an **orphan sweeper** picks up any row still `PENDING` ~5 s after submit (a failed trigger); a **stall sweeper** marks a `PROCESSING` row with no progress for 420 s as `ERROR`; a **session-files sweeper** reconciles work-area folders against live sessions
+14. `worker._process(row)` is called with the claimed row
 
 ### Step 5 — Build Conversation History
 
 ```
-[PY] _process_request() → _load_history(session_id)
+[PY] worker._process() → memory.load_turns(session_id)
 ```
 
-15. `_load_history()` queries `APAG_TURNS`:
+15. `memory.load_turns()` queries `APAG_TURNS`:
     ```sql
     SELECT role, content
     FROM   apag_turns
@@ -159,7 +162,7 @@ This is the most common flow: user types a question and presses Enter or the Sen
 ### Step 6 — Claude API Streaming Call
 
 ```
-[PY] _process_request() → anthropic.messages.stream(...)
+[PY] worker._process() → client.messages.stream(...)
 ```
 
 19. Worker calls the Anthropic SDK:
@@ -193,48 +196,44 @@ This is the most common flow: user types a question and presses Enter or the Sen
     ```
     `STREAM_TEXT` is the full accumulated response (overwrite, not append), and `STREAM_SEQ` is the monotonic counter used by the JS poller to detect new content. `STREAM_TOOLS` carries the human-readable label of the tool currently executing (e.g. "Reading page 5 of App 1000") — the UI shows this as a live tool-call indicator.
 
-### Step 8 — JS Polls for Deltas
+### Step 8 — JS Polls for Deltas (same-origin relay, delta paging)
 
 ```
 [JS] streamPoll(requestId) → apex.server.process('APEX_CHAT_STREAM', {...})
 ```
 
 22. `streamPoll()` fires on a timer via `setInterval()`
-23. It calls `APEX_CHAT_STREAM` with:
+23. It calls the **same-origin** `APEX_CHAT_STREAM` with:
     ```
     x01: request_id
-    x02: last_stream_seq seen (starts at 0)
+    x02: last_stream_seq seen (starts at -1)
+    x03: from — the char offset the client already holds (delta paging)
     ```
-24. `[PL/SQL] APEX_CHAT_STREAM` executes:
-    ```sql
-    SELECT stream_text, stream_seq, stream_tools, status, session_id, error_msg
-    FROM   CC_CONVERSION.APAG_CHAT_QUEUE
-    WHERE  request_id = :req_id
-    ```
-    Returns:
+24. `[PL/SQL] APEX_CHAT_STREAM` relays `GET /api/chat/stream/<request_id>?last_seq=..&from=..` via `apex_web_service.make_rest_request` → **OCI gateway**. The Python endpoint reads the queue row and, when `from` is supplied, returns only the `stream_text` **beyond that offset** (the delta) plus `stream_len` — so a long response no longer re-transfers the whole CLOB on every poll:
     ```json
     {
-      "text": "<full accumulated response so far>",
-      "seq": 14,
-      "tools": "Reading page 5 of App 1000",
-      "done": false,
+      "stream_seq": 14,
+      "status": "PROCESSING",
+      "stream_text": "<only the new chars since the client's offset>",
+      "stream_len": 1024,
+      "stream_tools": "Reading page 5 of App 1000",
       "session_id": "<uuid>",
-      "error": null
+      "ctx": { "app_id": 1000, "page_id": 5, "app_name": "…", "is_wc": "N" }
     }
     ```
-    The JS replaces (not appends to) the assistant bubble with the full `text` when `seq` has changed since the last poll. The `session_id` field allows new sessions to update `localStorage` on the first poll.
+    When `status` is `DONE` the payload instead carries `final` (the complete response); when `status` is `ERROR` it carries an error `final`. The `session_id` field lets a brand-new session update `localStorage` on the first poll.
 
 25. `[JS] streamPoll()` receives the response:
-    - If `seq` has increased: replaces the assistant bubble with the new `text`; updates tool indicator from `tools`
-    - Stores the new `seq` for the next poll
-    - If `done: true`: calls `finalizeStream()`
-    - If `error` is non-null: calls `showError(error)`, stops polling
+    - If `stream_seq` increased: **appends** the returned delta (`appendDelta()`) to the assistant bubble and advances its char offset; updates the tool indicator from `stream_tools`
+    - Stores the new `stream_seq` / offset for the next poll
+    - If `status` is `DONE`: calls `finalizeStream()`
+    - If `status` is `ERROR`: calls `showError()`, stops polling
 
 ### Step 9 — Finalize
 
 ```
 [JS] finalizeStream()
-[PY] _finalize_request(row, full_response, usage)
+[PY] worker._process() → worker._finish(row, full_response, usage)
 ```
 
 **Worker side (Step 9a):**
@@ -293,17 +292,17 @@ This flow augments Flow A with file handling. Steps 1–9 all apply; the additio
 7. The base64 string is stored in the hidden page item `P1_FILE_DATA`
 8. A thumbnail preview is shown in the input bar
 
-### Step B3 — Queue Row with File Data
+### Step B3 — Pre-Upload & Queue Linking
 
-During `APEX_CHAT_SUBMIT` (Flow A, Step 3), the `FILE_DATA`, `FILE_NAME`, and `MIME_TYPE` columns are populated in `APAG_CHAT_QUEUE`.
+Before the turn is submitted, each attachment is uploaded on its own via the `APEX_CHAT_UPLOAD` ON-DEMAND process (base64 in `p_clob_01`), which inserts a row into `APAG_CHAT_FILES` and returns a `file_id`. `send()` collects the `file_id`s and passes them to `APEX_CHAT_SUBMIT` (Flow A, Step 3, `x05`), which links them to the new queue row. This multi-file model replaces the old single-`FILE_DATA`-column approach.
 
-### Step B4 — Worker Builds Vision Block
+### Step B4 — Processor Builds Vision Block
 
 ```
-[PY] _build_messages(row) → messages with image block
+[PY] worker._process() → _build_attachment_blocks(file, mime, name)
 ```
 
-4. When the worker reads the queue row and `FILE_DATA` is non-null:
+4. For each file on the request (read from `APAG_CHAT_FILES`), the in-server processor builds an Anthropic content block:
    - For images: constructs an Anthropic vision block:
      ```python
      {
@@ -336,6 +335,10 @@ During `APEX_CHAT_SUBMIT` (Flow A, Step 3), the `FILE_DATA`, `FILE_NAME`, and `M
    })
    ```
 
+### Step B5 — Mirror to the Session `input/` Folder
+
+6. As it processes the turn, `worker._process()` also **mirrors every attachment into the session's Files workspace** — `file_tools.save_input_file()` writes each file to `work-area/sessions/<session_id>/input/` (idempotent, so retries never duplicate). Uploads therefore appear in the **Files explorer** (Flow H) next to any generated output.
+
 ---
 
 ## 4. Flow C: Session Compaction (User-Initiated)
@@ -357,17 +360,17 @@ During `APEX_CHAT_SUBMIT` (Flow A, Step 3), the `FILE_DATA`, `FILE_NAME`, and `M
 ```
 
 4. Validates that `session_id` belongs to `APP_USER`
-5. Inserts a special `COMPACT_REQUEST` row into `APAG_CHAT_QUEUE` with `STATUS='PENDING'` and a synthetic marker in `USER_MESSAGE`
-6. Returns `{"request_id": "<uuid>", "compact": true}`
+5. Inserts a `PENDING` row into `APAG_CHAT_QUEUE` whose `USER_MESSAGE` is the synthetic marker `__SYSTEM_COMPACT__`
+6. Returns `{"request_id": <number>, "compact": true}`
 
-### Step C3 — Worker Compact Handler
+### Step C3 — In-Server Compact Handler
 
 ```
-[PY] _process_request(row) → _compact_session(session_id)
+[PY] worker._process(row) → _compact.compact_session(session_id)
 ```
 
-7. Worker detects the `COMPACT_REQUEST` marker in the queue row
-8. `_compact_session()` loads the full turn history (same as `_load_history()`)
+7. `worker._process()` detects the `__SYSTEM_COMPACT__` marker in the queue row
+8. `_compact.compact_session()` loads the full turn history (same as `memory.load_turns()`)
 9. Sends a special one-shot Claude API call (non-streaming) with a compact system prompt:
    ```
    Summarise this conversation into a dense, structured reference. Preserve:
@@ -398,20 +401,20 @@ Auto-compact fires transparently during a normal send operation when the context
 ### Step D1 — Token Count Check
 
 ```
-[PY] _process_request(row) → _estimate_tokens(messages)
+[PY] worker._process(row) → _compact.needs_compact(session_id)
 ```
 
-1. After loading history and building the `messages[]` array, the worker estimates the token count:
+1. Before building the final `messages[]` array, `worker._process()` asks `_compact.needs_compact(session_id)`, which estimates the session's token footprint (roughly, characters ÷ 4 across the stored turns):
    ```python
    estimated_tokens = sum(len(m['content']) // 4 for m in messages)
    ```
    (Rough approximation; the Anthropic SDK also exposes a `count_tokens()` endpoint for precision)
 
-2. If `estimated_tokens >= settings.AGENT_COMPACT_THRESHOLD` (default 150,000):
-   - Worker calls `_compact_session(session_id)` before proceeding with the Claude API call
-   - After compaction completes, worker reloads history (`_load_history()`) with the compacted turns
+2. If the estimate crosses `settings.AGENT_COMPACT_THRESHOLD` (default 150,000):
+   - It calls `_compact.compact_session(session_id)` before proceeding with the Claude API call
+   - After compaction completes, it reloads history (`memory.load_turns()`) with the compacted turns
    - The new `messages[]` array is far shorter (just the compact summary + the current user message)
-   - Worker proceeds to Step 6 of Flow A with the reduced context
+   - Processing proceeds to Step 6 of Flow A with the reduced context
 
 3. The user experience: there is a slightly longer pause before the first streamed token, but no error or interruption
 
@@ -425,7 +428,7 @@ This flow occurs mid-stream when Claude decides to call an APEX tool (e.g., to a
 
 ```
 [AI] → tool_use content block
-[PY] _process_request() → tool call detection
+[PY] worker._process() → tool call detection
 ```
 
 1. Claude emits a `content_block_start` event with `type='tool_use'`, `name='list_regions'`, `input={"app_id": 1000, "page_id": 5}`
@@ -488,15 +491,109 @@ If Claude needs to call multiple tools (common for complex questions), Steps E1�
 ## 7. Flow F: Cancel (User Stops a Running Response)
 
 1. User clicks the stop/cancel button in the UI during an active stream
-2. `[JS]` calls an APEX On Demand process (e.g. `APEX_CHAT_CANCEL`) with the `request_id`
-3. `[PL/SQL]` sets `APAG_CHAT_QUEUE.CANCEL_FLAG = 'Y'`
-4. `[PY]` worker's streaming loop calls `check_cancel()` (a DB poll on `CANCEL_FLAG`) periodically; when it returns `True`, the worker emits a `cancelled` event and breaks the stream
-5. Worker flushes any partial text accumulated so far and saves a partial assistant turn with `"(— interrupted)"` appended
+2. `[JS]` calls the same-origin `APEX_CHAT_CANCEL` process with the `request_id`
+3. `[PL/SQL] APEX_CHAT_CANCEL` relays `POST /api/chat/cancel` through the gateway; `[QUART] chat_cancel()` sets `APAG_CHAT_QUEUE.CANCEL_FLAG = 'Y'` on the `PROCESSING` row
+4. `[PY]` the in-server turn's streaming loop calls `check_cancel()` (a DB poll on `CANCEL_FLAG`) periodically; when it returns `True`, processing emits a `cancelled` event and breaks the stream
+5. Any partial text accumulated so far is flushed and saved as a partial assistant turn with `"(— interrupted)"` appended
 6. Queue row is set to `STATUS = 'DONE'` with the partial response
 
 ---
 
-## 8. JS Function Reference
+## 8. Flow G: File Generation & Download
+
+During a normal turn (Flow A / Flow E), the agent can produce a downloadable, Accenture-branded file and hand it back as a one-click **download chip**. Generation is a server-side tool call; download is a same-origin relay that returns the bytes as base64 for the browser to rebuild locally.
+
+### Step G1 — Agent Generates the File (tool call)
+
+```
+[AI] → tool_use: generate_document
+[PY] file_tools.generate_document(session_id, filename, format, content)
+```
+
+1. Mid-turn, Claude calls the `generate_document` tool (registered in `file_tools.py`) with a `filename`, a `format` (`docx` / `pptx` / `xlsx` / `html` / `md` / `csv` / `txt`), and either a markdown string or a structured dict
+2. `generate_document()` renders the file with the Accenture brand palette (`#A100FF` purple, `#460073` dark, Graphik/Calibri) and writes it into the session workspace:
+   ```
+   work-area/sessions/<session_id>/generated/<safe_name>.<ext>
+   ```
+   Filenames are sanitised to URL-safe ASCII (no spaces — the download relay URL-encodes a space to `+`, which would break the path lookup)
+3. The tool returns a JSON result carrying a `download_url`:
+   ```json
+   {
+     "ok": true,
+     "filename": "Q3_Report.docx",
+     "path": "generated/Q3_Report.docx",
+     "download_url": "/api/files/<session_id>/generated/Q3_Report.docx"
+   }
+   ```
+4. Claude references the file back in its reply as an ordinary markdown link, e.g. `[Q3_Report.docx](/api/files/<sid>/generated/Q3_Report.docx)`. The chat renderer detects the `/api/files/` link and renders it as an inline **download chip** (a small labelled button) instead of a plain hyperlink; the chip persists in the conversation history, so the file can be re-downloaded later
+
+### Step G2 — User Clicks the Chip
+
+```
+[JS] download-chip click → apex.server.process('APEX_FS_DOWNLOAD', {...})
+```
+
+5. Clicking the chip (or the **Download** action on a file in the Files explorer) fires the same-origin `APEX_FS_DOWNLOAD` ON-DEMAND process with the `session_id` and the relative file path
+
+### Step G3 — Server-Side Relay + Base64
+
+```
+[PL/SQL] APEX_FS_DOWNLOAD → apex_web_service.make_rest_request → [GW] → GET /api/files/<sid>/<path>
+```
+
+6. `APEX_FS_DOWNLOAD` calls `GET /api/files/<session_id>/<path>` via `apex_web_service.make_rest_request`, routed through the **OCI API Gateway** (server-to-server — the browser CSP does not apply)
+7. `[QUART] serve_file()` resolves the path inside the session root (traversal is rejected by `file_tools._safe_path`), guesses the content type, and returns the raw file **bytes** with a `Content-Disposition: attachment` header
+8. Back in PL/SQL, the returned BLOB is base64-encoded with `apex_web_service.blob2clobbase64` and wrapped in JSON for the browser:
+   ```json
+   { "ok": true, "filename": "Q3_Report.docx", "mime": "application/vnd…", "b64": "<base64 bytes>" }
+   ```
+
+### Step G4 — Browser Rebuilds the File
+
+```
+[JS] decode base64 → Blob → object URL → anchor download
+```
+
+9. The client base64-decodes `b64` into a byte array, wraps it in a `Blob` of the returned MIME type, creates an object URL, and triggers the save via a synthetic anchor click (filename taken from the payload)
+10. A client guard checks the response first: if the file is missing (404 / no `b64`) it shows a clean error toast **instead of** saving a zero-byte / corrupt file
+
+---
+
+## 9. Flow H: File Upload & File-System Operations
+
+Every chat has its own **Files workspace** (`work-area/sessions/<session_id>/`, with `generated/`, `input/`, and `scratch/` subfolders). The explorer reaches the backend through the same same-origin → gateway relay pattern; every operation is scoped to the session root, so path traversal is rejected at the boundary.
+
+### Step H1 — Upload (button / paste / drag-drop)
+
+```
+[JS] Upload / clipboard paste / drop → base64 → apex.server.process('APEX_FS_UPLOAD', {...})
+```
+
+1. The Files-explorer **Upload** button, a clipboard **paste**, or a **drag-drop** onto the explorer reads the file with `FileReader` and base64-encodes it
+2. It fires the same-origin `APEX_FS_UPLOAD` ON-DEMAND process with the `session_id`, target folder, filename, and the base64 payload (large data goes in `p_clob_01`)
+3. `[PL/SQL] APEX_FS_UPLOAD` relays `POST /api/fs/<session_id>/upload` through the **OCI gateway**
+4. `[QUART] fs_upload()` decodes the base64 (stripping any `data:` URL prefix), enforces the ~25 MB cap, and saves via `file_tools.save_uploaded_file()` under `<session>/<folder>/` (auto-suffixing on a name collision). The new entry then appears in the explorer listing
+
+### Step H2 — File-System Operations (list / mkdir / rename / move / copy / delete)
+
+```
+[JS] explorer action → apex.server.process('APEX_FS', {op, …})
+[PL/SQL] APEX_FS → [GW] → /api/fs/<sid>/<op>
+```
+
+5. All other explorer operations go through a **single `APEX_FS` dispatcher** process, which relays to the matching Python route — `/api/fs/<sid>/list`, `/mkdir`, `/rename`, `/move`, `/copy`, `/delete`. Each op is scoped to the session root by `file_tools._safe_path`
+
+### Step H3 — Chat-Attachment Mirroring
+
+6. Attachments sent with a chat message (Flow B, Step B5) are also **mirrored into the session's `input/` folder** by `worker._process()` (`file_tools.save_input_file()`, idempotent), so uploads sit in the Files explorer next to generated output
+
+### Step H4 — Lifecycle
+
+7. A session's Files workspace never outlives the conversation: **deleting a chat purges its entire work-area folder** (`file_tools.purge_session_files()` — via the `APEX_FS` purge route, or the in-server session-files sweeper reconciling folders against `APAG_SESSIONS`)
+
+---
+
+## 10. JS Function Reference
 
 | Function | Description |
 |---|---|
@@ -516,15 +613,22 @@ If Claude needs to call multiple tools (common for complex questions), Steps E1�
 | `showError(message)` | Displays a red error toast/banner in the chat area |
 | `showToast(message, type)` | Generic toast notification (type: 'success', 'error', 'info') |
 | `updateContextBadge()` | Refreshes the WC badge based on whether the selected app is a working copy |
+| `startTurn(msg, files)` | Uploads any pending attachments (`APEX_CHAT_UPLOAD`), then submits the turn (`APEX_CHAT_SUBMIT`) and begins polling |
+| download-chip click handler | Calls `APEX_FS_DOWNLOAD`, base64-decodes the response into a `Blob`, and triggers the download (guards against a missing file) |
+| Files-explorer upload | Reads a file / paste / drop, base64-encodes it, calls `APEX_FS_UPLOAD`, then refreshes the listing |
 
 ---
 
-## 9. APEX Process Reference Quick Table
+## 11. APEX Process Reference Quick Table
+
+Every process below is an APEX ON-DEMAND callback. Those marked "relays …" call out to the Python API via `apex_web_service.make_rest_request` through the OCI gateway; the rest run purely in the DB.
 
 | Process Name | Trigger | Inputs | Outputs |
 |---|---|---|---|
-| `APEX_CHAT_SUBMIT` | Send button | message, file data, context | `request_id` or error |
-| `APEX_CHAT_STREAM` | Poll timer | `request_id`, last seq | delta, sequence, done/error |
+| `APEX_CHAT_SUBMIT` | Send button | message, context, `file_ids` | relays `POST /api/chat/submit`; returns numeric `request_id` |
+| `APEX_CHAT_STREAM` | Poll timer | `request_id`, last seq, `from` offset | relays `GET /api/chat/stream/<id>`; delta text (paged) + status |
+| `APEX_CHAT_UPLOAD` | Attach file (pre-submit) | mime, name, session, base64 | `file_id` (new `APAG_CHAT_FILES` row) |
+| `APEX_CHAT_CANCEL` | Stop button | `request_id` | relays `POST /api/chat/cancel`; sets `cancel_flag='Y'` |
 | `APEX_SESSION_LOAD` | Session click | `session_id` | array of turns |
 | `APEX_SESSIONS_LIST` | Page load / sidebar refresh | — | array of sessions |
 | `APEX_SESSION_COMPACT` | Compact button | `session_id` | `ok`, summary preview |
@@ -534,6 +638,9 @@ If Claude needs to call multiple tools (common for complex questions), Steps E1�
 | `APEX_APPS_LIST` | Context selector open | — | array of apps |
 | `APEX_PAGES_LIST` | App selected in context | `ctx_app_id` | array of pages |
 | `APEX_SCHEMAS_LIST` | Context selector open | — | array of schemas |
+| `APEX_FS` | Files explorer op | `op`, path args | relays `POST /api/fs/<sid>/<op>` — list / mkdir / rename / move / copy / delete |
+| `APEX_FS_UPLOAD` | Explorer upload / paste / drop | session, folder, name, base64 | relays `POST /api/fs/<sid>/upload`; saved file |
+| `APEX_FS_DOWNLOAD` | Download chip / explorer download | session, path | relays `GET /api/files/<sid>/<path>`; base64 file bytes |
 
 ---
 

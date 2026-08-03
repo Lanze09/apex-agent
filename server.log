@@ -1,0 +1,301 @@
+2026-08-03 20:00:13,784 [INFO] apex-agent: Apex Agent starting on 0.0.0.0:5007
+2026-08-03 20:00:13,926 [INFO] apex_mcp.db: APEX Database connection pool initialized
+2026-08-03 20:00:14,076 [INFO] apex-agent: sweepers started (pending=3s/min_age=5s, stall=60s/max_age=1200s, files=300s)
+[2026-08-03 20:00:14 +0000] [606668] [INFO] Running on http://0.0.0.0:5007 (CTRL + C to quit)
+2026-08-03 20:00:14,096 [INFO] hypercorn.error: Running on http://0.0.0.0:5007 (CTRL + C to quit)
+ * Serving Quart app 'server'
+ * Debug mode: False
+ * Please use an ASGI server (e.g. Hypercorn) directly in production
+ * Running on http://0.0.0.0:5007 (CTRL + C to quit)
+[2026-08-03 20:00:14 +0000] [606668] [INFO] 10.100.1.109:13536 GET /api/fs/70cc5995-fcf5-44cd-b308-50d8a12c37d6/list 1.1 200 395 2077
+[2026-08-03 20:00:14 +0000] [606668] [INFO] 127.0.0.1:49048 GET /api/health 1.1 200 51 2826
+[2026-08-03 20:00:17 +0000] [606668] [INFO] 10.100.1.109:13536 GET /api/fs/70cc5995-fcf5-44cd-b308-50d8a12c37d6/list 1.1 200 1561 1794
+[2026-08-03 20:00:32 +0000] [606668] [INFO] 10.100.1.109:10486 GET /api/files/70cc5995-fcf5-44cd-b308-50d8a12c37d6/generated/cc_cnv_mapping_headers_summary.xlsx 1.1 200 11204 4209
+[2026-08-03 20:00:55 +0000] [606668] [INFO] 10.100.1.109:11494 GET /api/files/70cc5995-fcf5-44cd-b308-50d8a12c37d6/generated/cc_cnv_mapping_headers.csv 1.1 200 250108 2404
+[2026-08-03 20:01:00 +0000] [606668] [INFO] 10.100.1.109:11190 POST /api/chat/submit 1.1 200 20 53716
+2026-08-03 20:01:00,875 [INFO] apex-agent-worker: processing request 1171 (session=<new> user=LANZE.AVELLANOZA)
+2026-08-03 20:01:00,953 [INFO] agent: apex-agent: using anthropic.AnthropicFoundry
+[2026-08-03 20:01:01 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 219 9805
+[2026-08-03 20:01:01 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 5903
+[2026-08-03 20:01:02 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 11263
+[2026-08-03 20:01:02 +0000] [606668] [INFO] 10.100.1.109:2288 GET /api/chat/stream/1171 1.1 200 187 6823
+[2026-08-03 20:01:03 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 35770
+[2026-08-03 20:01:03 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 4633
+[2026-08-03 20:01:04 +0000] [606668] [INFO] 10.100.1.109:2288 GET /api/chat/stream/1171 1.1 200 187 3838
+[2026-08-03 20:01:04 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 4944
+[2026-08-03 20:01:04 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 4789
+[2026-08-03 20:01:05 +0000] [606668] [INFO] 10.100.1.109:2288 GET /api/chat/stream/1171 1.1 200 187 9813
+2026-08-03 20:01:05,919 [INFO] embed: Loading embedding model all-MiniLM-L6-v2 (first call — downloads if needed)...
+2026-08-03 20:01:05,921 [INFO] sentence_transformers.base.model: No device provided, using cpu
+[2026-08-03 20:01:05 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 12042
+2026-08-03 20:01:06,029 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/modules.json "HTTP/1.1 307 Temporary Redirect"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-08-03 20:01:06,030 [WARNING] huggingface_hub.utils._http: Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-08-03 20:01:06,035 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,051 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config_sentence_transformers.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,057 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config_sentence_transformers.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,057 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-03 20:01:06,074 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config_sentence_transformers.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,078 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config_sentence_transformers.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,095 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/README.md "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,101 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,118 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/modules.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,123 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,156 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/sentence_bert_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,161 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/sentence_bert_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,178 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/adapter_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:01:06,194 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,198 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 10153.55it/s]
+2026-08-03 20:01:06,326 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/processor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:01:06,342 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/preprocessor_config.json "HTTP/1.1 404 Not Found"
+[2026-08-03 20:01:06 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 4080
+2026-08-03 20:01:06,359 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/video_preprocessor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:01:06,379 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/preprocessor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:01:06,395 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,402 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,420 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,424 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,442 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,446 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,468 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,472 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,495 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2/tree/main/additional_chat_templates?recursive=false&expand=false "HTTP/1.1 404 Not Found"
+2026-08-03 20:01:06,518 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,569 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/1_Pooling/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:01:06,574 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/1_Pooling%2Fconfig.json "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,590 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2 "HTTP/1.1 200 OK"
+2026-08-03 20:01:06,593 [INFO] embed: Embedding model loaded.
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 33.68it/s]
+2026-08-03 20:01:08,082 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:01:08 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 256 489438
+[2026-08-03 20:01:11 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 251 2531214
+[2026-08-03 20:01:12 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 187 576552
+2026-08-03 20:01:14,623 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:01:14 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/files/70cc5995-fcf5-44cd-b308-50d8a12c37d6/generated/cc_cnv_mapping_headers.csv 1.1 200 250108 2784
+[2026-08-03 20:01:15 +0000] [606668] [INFO] 10.100.1.109:7984 GET /api/chat/stream/1171 1.1 200 371 453855
+[2026-08-03 20:01:18 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 499 2912699
+2026-08-03 20:01:20,203 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:01:22 +0000] [606668] [INFO] 10.100.1.109:7984 GET /api/chat/stream/1171 1.1 200 426 18592
+2026-08-03 20:01:24,019 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:01:24 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 517 548624
+[2026-08-03 20:01:25 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 670 527763
+[2026-08-03 20:01:26 +0000] [606668] [INFO] 10.100.1.109:7984 GET /api/chat/stream/1171 1.1 200 680 144164
+[2026-08-03 20:01:26 +0000] [606668] [INFO] 10.100.1.109:7984 GET /api/chat/stream/1171 1.1 200 495 3283
+[2026-08-03 20:01:27 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 188 3582
+[2026-08-03 20:01:27 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 188 3545
+2026-08-03 20:01:27,597 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:01:27,614 [INFO] apex-agent-worker: session d0095b0c-4399-4557-b859-afb829f624b2 title set to: Markdown Report And SQL Query
+2026-08-03 20:01:27,638 [INFO] apex-agent-worker: done request 1171 (24611 in / 180 out tokens)
+[2026-08-03 20:01:27 +0000] [606668] [INFO] 10.100.1.109:11190 GET /api/chat/stream/1171 1.1 200 1035 9863
+[2026-08-03 20:01:43 +0000] [606668] [INFO] 10.100.1.109:14156 GET /api/files/d0095b0c-4399-4557-b859-afb829f624b2/generated/report.md 1.1 200 414 1086
+[2026-08-03 20:02:46 +0000] [606668] [INFO] 10.100.1.109:15216 GET /api/fs/70cc5995-fcf5-44cd-b308-50d8a12c37d6/list 1.1 200 1561 1434
+[2026-08-03 20:02:58 +0000] [606668] [INFO] 10.100.1.109:5810 GET /api/files/70cc5995-fcf5-44cd-b308-50d8a12c37d6/generated/cath_p203_troubleshooting.md 1.1 200 4875 1591
+[2026-08-03 20:03:08 +0000] [606668] [INFO] 10.100.1.109:11552 GET /api/files/d0095b0c-4399-4557-b859-afb829f624b2/generated/counts.sql 1.1 200 431 1029
+[2026-08-03 20:03:39 +0000] [606668] [INFO] 10.100.1.109:8998 GET /api/fs/d0095b0c-4399-4557-b859-afb829f624b2/list 1.1 200 492 1454
+[2026-08-03 20:06:30 +0000] [606668] [INFO] 10.100.1.109:8852 GET /api/files/d0095b0c-4399-4557-b859-afb829f624b2/generated/report.md 1.1 200 414 1162
+[2026-08-03 20:09:03 +0000] [606668] [INFO] 10.100.1.109:15170 POST /api/chat/submit 1.1 200 20 17020
+2026-08-03 20:09:03,841 [INFO] apex-agent-worker: processing request 1172 (session=<new> user=LANZE.AVELLANOZA)
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 28.78it/s]
+2026-08-03 20:09:05,530 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:09:06 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 240 564191
+[2026-08-03 20:09:08 +0000] [606668] [INFO] 10.100.1.109:15170 GET /api/chat/stream/1172 1.1 200 326 30085
+[2026-08-03 20:09:08 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 325 203899
+2026-08-03 20:09:10,467 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:09:10 +0000] [606668] [INFO] 10.100.1.109:15170 GET /api/chat/stream/1172 1.1 200 328 493364
+[2026-08-03 20:09:12 +0000] [606668] [INFO] 10.100.1.109:15170 GET /api/chat/stream/1172 1.1 200 398 7526
+2026-08-03 20:09:14,541 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:09:15 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 415 558755
+[2026-08-03 20:09:16 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 617 508929
+[2026-08-03 20:09:17 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 577 504590
+[2026-08-03 20:09:18 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 556 504196
+[2026-08-03 20:09:18 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 577 9285
+[2026-08-03 20:09:19 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 505 476084
+[2026-08-03 20:09:20 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 642 485498
+[2026-08-03 20:09:21 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 661 499514
+[2026-08-03 20:09:23 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 767 468203
+[2026-08-03 20:09:23 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 687 8347
+[2026-08-03 20:09:25 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 649 505127
+[2026-08-03 20:09:26 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 662 503859
+[2026-08-03 20:09:27 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 642 514370
+[2026-08-03 20:09:28 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 651 575538
+[2026-08-03 20:09:28 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 556 12368
+[2026-08-03 20:09:29 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 534 505383
+[2026-08-03 20:09:30 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 583 253831
+[2026-08-03 20:09:30 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 454 3978
+[2026-08-03 20:09:31 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 5905
+[2026-08-03 20:09:31 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 188 11821
+[2026-08-03 20:09:32 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 4822
+[2026-08-03 20:09:32 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 10997
+[2026-08-03 20:09:33 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 3778
+[2026-08-03 20:09:33 +0000] [606668] [INFO] 10.100.1.109:7124 GET /api/chat/stream/1172 1.1 200 188 3586
+[2026-08-03 20:09:34 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 5789
+2026-08-03 20:09:34,614 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:09:34,622 [INFO] apex-agent-worker: session edd3b482-46a0-465a-af14-cde22608f2c1 title set to: CC_CONVERSION Workspace Page Counts
+[2026-08-03 20:09:34 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 188 17172
+2026-08-03 20:09:34,664 [INFO] apex-agent-worker: done request 1172 (27855 in / 1453 out tokens)
+[2026-08-03 20:09:35 +0000] [606668] [INFO] 10.100.1.109:13492 GET /api/chat/stream/1172 1.1 200 3822 6311
+[2026-08-03 20:13:07 +0000] [606668] [INFO] 10.100.1.109:10326 POST /api/chat/submit 1.1 200 20 10748
+2026-08-03 20:13:07,030 [INFO] apex-agent-worker: processing request 1173 (session=<new> user=LANZE.AVELLANOZA)
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 41.61it/s]
+2026-08-03 20:13:09,566 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:13:10 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 247 506489
+[2026-08-03 20:13:11 +0000] [606668] [INFO] 10.100.1.109:10326 GET /api/chat/stream/1173 1.1 200 364 1028250
+2026-08-03 20:13:13,486 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:13:14 +0000] [606668] [INFO] 10.100.1.109:10326 GET /api/chat/stream/1173 1.1 200 331 592393
+[2026-08-03 20:13:15 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 524 500253
+[2026-08-03 20:13:16 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 501 513362
+[2026-08-03 20:13:17 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 623 508362
+[2026-08-03 20:13:18 +0000] [606668] [INFO] 10.100.1.109:10326 GET /api/chat/stream/1173 1.1 200 534 454494
+[2026-08-03 20:13:19 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 400 3569
+[2026-08-03 20:13:20 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 188 3047
+[2026-08-03 20:13:20 +0000] [606668] [INFO] 10.100.1.109:5760 GET /api/chat/stream/1173 1.1 200 188 3265
+2026-08-03 20:13:21,260 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:13:21,264 [INFO] apex-agent-worker: session f6f2f230-a3aa-41fb-9843-11257b541fc4 title set to: IDM App Page Comparison
+2026-08-03 20:13:21,276 [INFO] apex-agent-worker: done request 1173 (23652 in / 406 out tokens)
+[2026-08-03 20:13:21 +0000] [606668] [INFO] 10.100.1.109:10326 GET /api/chat/stream/1173 1.1 200 1396 6758
+[2026-08-03 20:14:31 +0000] [606668] [INFO] 10.100.1.109:11338 POST /api/chat/submit 1.1 200 20 11589
+2026-08-03 20:14:31,470 [INFO] apex-agent-worker: processing request 1174 (session=<new> user=LANZE.AVELLANOZA)
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 49.24it/s]
+2026-08-03 20:14:32,917 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:14:33 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 240 593844
+[2026-08-03 20:14:34 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 299 48141
+2026-08-03 20:14:36,152 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:14:36 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 318 434031
+[2026-08-03 20:14:39 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 463 2085250
+[2026-08-03 20:14:39 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 416 69720
+2026-08-03 20:14:41,581 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:14:42 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 418 550240
+[2026-08-03 20:14:43 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 569 503819
+[2026-08-03 20:14:44 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 551 328667
+[2026-08-03 20:14:45 +0000] [606668] [INFO] 10.100.1.109:12948 GET /api/chat/stream/1174 1.1 200 599 366106
+[2026-08-03 20:14:45 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 446 3621
+[2026-08-03 20:14:46 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 188 3255
+2026-08-03 20:14:46,508 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:14:46,523 [INFO] apex-agent-worker: session 313a99cb-f6dd-4c1a-b46c-1398c8ec294b title set to: Largest APAG Table Row Count
+2026-08-03 20:14:46,561 [INFO] apex-agent-worker: done request 1174 (22799 in / 249 out tokens)
+[2026-08-03 20:14:46 +0000] [606668] [INFO] 10.100.1.109:4434 GET /api/chat/stream/1174 1.1 200 1126 11588
+Traceback (most recent call last):
+  File "/home/idmbe/apex-agent/src/server.py", line 35, in <module>
+    import compact as _compact
+  File "/home/idmbe/apex-agent/src/compact.py", line 20, in <module>
+    import memory
+  File "/home/idmbe/apex-agent/src/memory.py", line 20, in <module>
+    from apex_mcp.db import db_apex
+  File "/home/idmbe/apex-agent/apex_mcp/db.py", line 40, in <module>
+    _SCHEMA_OK = bool(re.match(r"^[A-Za-z][A-Za-z0-9_$#]*$", _APP_SCHEMA))
+                      ^^
+NameError: name 're' is not defined. Did you forget to import 're'?
+2026-08-03 20:24:42,593 [INFO] apex-agent: Apex Agent starting on 0.0.0.0:5007
+2026-08-03 20:24:42,677 [INFO] apex_mcp.db: APEX Database connection pool initialized (CURRENT_SCHEMA=CC_CONVERSION)
+2026-08-03 20:24:42,882 [INFO] apex-agent: sweepers started (pending=3s/min_age=5s, stall=60s/max_age=1200s, files=300s)
+[2026-08-03 20:24:42 +0000] [607593] [INFO] Running on http://0.0.0.0:5007 (CTRL + C to quit)
+2026-08-03 20:24:42,884 [INFO] hypercorn.error: Running on http://0.0.0.0:5007 (CTRL + C to quit)
+ * Serving Quart app 'server'
+ * Debug mode: False
+ * Please use an ASGI server (e.g. Hypercorn) directly in production
+ * Running on http://0.0.0.0:5007 (CTRL + C to quit)
+[2026-08-03 20:24:47 +0000] [607593] [INFO] 127.0.0.1:59398 GET /api/health 1.1 200 51 882
+[2026-08-03 20:25:40 +0000] [607593] [INFO] 10.100.1.109:3066 POST /api/chat/submit 1.1 200 20 48784
+2026-08-03 20:25:40,617 [INFO] apex-agent-worker: processing request 1175 (session=<new> user=LANZE.AVELLANOZA)
+2026-08-03 20:25:40,734 [INFO] agent: apex-agent: using anthropic.AnthropicFoundry
+[2026-08-03 20:25:40 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 219 15356
+[2026-08-03 20:25:41 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 3077
+[2026-08-03 20:25:41 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 22743
+[2026-08-03 20:25:42 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 17132
+[2026-08-03 20:25:42 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 44422
+[2026-08-03 20:25:43 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 22350
+[2026-08-03 20:25:43 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 6194
+[2026-08-03 20:25:44 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 187 4539
+[2026-08-03 20:25:44 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 187 22549
+[2026-08-03 20:25:45 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 187 12743
+2026-08-03 20:25:45,534 [INFO] embed: Loading embedding model all-MiniLM-L6-v2 (first call — downloads if needed)...
+2026-08-03 20:25:45,535 [INFO] sentence_transformers.base.model: No device provided, using cpu
+2026-08-03 20:25:45,589 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/modules.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,595 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,611 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config_sentence_transformers.json "HTTP/1.1 307 Temporary Redirect"
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-08-03 20:25:45,612 [WARNING] huggingface_hub.utils._http: Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+2026-08-03 20:25:45,616 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config_sentence_transformers.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,616 [INFO] sentence_transformers.base.model: Loading SentenceTransformer model from sentence-transformers/all-MiniLM-L6-v2.
+2026-08-03 20:25:45,630 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config_sentence_transformers.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,634 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config_sentence_transformers.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,650 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/README.md "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,654 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/README.md "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,668 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/modules.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,674 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/modules.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,692 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/sentence_bert_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,696 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/sentence_bert_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:45,755 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/adapter_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:45,770 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,775 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+Loading weights:   0%|          | 0/103 [00:00<?, ?it/s]Loading weights: 100%|██████████| 103/103 [00:00<00:00, 10795.74it/s]
+2026-08-03 20:25:45,897 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/processor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:45,914 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/preprocessor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:45,932 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/video_preprocessor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:45,956 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/preprocessor_config.json "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:45,983 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:45,987 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,002 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:46,006 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,049 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:46,053 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/config.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,071 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/tokenizer_config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:46,075 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/tokenizer_config.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,096 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2/tree/main/additional_chat_templates?recursive=false&expand=false "HTTP/1.1 404 Not Found"
+2026-08-03 20:25:46,115 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2/tree/main?recursive=true&expand=false "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,165 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main/1_Pooling/config.json "HTTP/1.1 307 Temporary Redirect"
+2026-08-03 20:25:46,169 [INFO] httpx: HTTP Request: HEAD https://huggingface.co/api/resolve-cache/models/sentence-transformers/all-MiniLM-L6-v2/1110a243fdf4706b3f48f1d95db1a4f5529b4d41/1_Pooling%2Fconfig.json "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,187 [INFO] httpx: HTTP Request: GET https://huggingface.co/api/models/sentence-transformers/all-MiniLM-L6-v2 "HTTP/1.1 200 OK"
+2026-08-03 20:25:46,190 [INFO] embed: Embedding model loaded.
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 54.04it/s]
+2026-08-03 20:25:48,324 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:25:48 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 240 527482
+[2026-08-03 20:25:49 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 283 28863
+2026-08-03 20:25:50,961 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:25:51 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 319 567054
+[2026-08-03 20:25:52 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 404 3731
+[2026-08-03 20:25:52 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 187 4823
+[2026-08-03 20:25:52 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 187 3191
+2026-08-03 20:25:53,459 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:25:53,477 [INFO] apex-agent-worker: session c12ef92d-bb56-4bdc-b9fd-798bdb66094e title set to: Live Row Count Query
+[2026-08-03 20:25:53 +0000] [607593] [INFO] 10.100.1.109:12414 GET /api/chat/stream/1175 1.1 200 187 5889
+2026-08-03 20:25:53,504 [INFO] apex-agent-worker: done request 1175 (23974 in / 46 out tokens)
+[2026-08-03 20:25:53 +0000] [607593] [INFO] 10.100.1.109:3066 GET /api/chat/stream/1175 1.1 200 440 8905
+[2026-08-03 20:26:40 +0000] [607593] [INFO] 127.0.0.1:60394 GET /api/health 1.1 200 51 601
+[2026-08-03 20:29:34 +0000] [607593] [INFO] 10.100.1.109:8894 POST /api/chat/submit 1.1 200 20 23988
+2026-08-03 20:29:34,389 [INFO] apex-agent-worker: processing request 1176 (session=<new> user=LANZE.AVELLANOZA)
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 55.14it/s]
+2026-08-03 20:29:36,402 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:29:36 +0000] [607593] [INFO] 10.100.1.109:8894 GET /api/chat/stream/1176 1.1 200 240 535322
+[2026-08-03 20:29:37 +0000] [607593] [INFO] 10.100.1.109:8894 GET /api/chat/stream/1176 1.1 200 290 6492
+2026-08-03 20:29:39,503 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:29:39 +0000] [607593] [INFO] 10.100.1.109:8894 GET /api/chat/stream/1176 1.1 200 306 416541
+[2026-08-03 20:29:40 +0000] [607593] [INFO] 10.100.1.109:8056 GET /api/chat/stream/1176 1.1 200 383 2857
+[2026-08-03 20:29:40 +0000] [607593] [INFO] 10.100.1.109:8056 GET /api/chat/stream/1176 1.1 200 187 2998
+[2026-08-03 20:29:41 +0000] [607593] [INFO] 10.100.1.109:8894 GET /api/chat/stream/1176 1.1 200 187 3705
+[2026-08-03 20:29:41 +0000] [607593] [INFO] 10.100.1.109:8056 GET /api/chat/stream/1176 1.1 200 187 3087
+2026-08-03 20:29:41,822 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:29:41,829 [INFO] apex-agent-worker: session 66d6ea00-5afa-43ad-8bb0-c4361afa0604 title set to: CC_CNV_ Table Count
+2026-08-03 20:29:41,874 [INFO] apex-agent-worker: done request 1176 (24085 in / 39 out tokens)
+[2026-08-03 20:29:42 +0000] [607593] [INFO] 10.100.1.109:8056 GET /api/chat/stream/1176 1.1 200 426 5192
+[2026-08-03 20:30:17 +0000] [607593] [INFO] 10.100.1.109:9576 POST /api/chat/submit 1.1 200 20 12432
+2026-08-03 20:30:17,623 [INFO] apex-agent-worker: processing request 1177 (session=<new> user=LANZE.AVELLANOZA)
+Batches:   0%|          | 0/1 [00:00<?, ?it/s]Batches: 100%|██████████| 1/1 [00:00<00:00, 50.95it/s]
+2026-08-03 20:30:19,690 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:30:20 +0000] [607593] [INFO] 10.100.1.109:2818 GET /api/chat/stream/1177 1.1 200 240 540813
+[2026-08-03 20:30:21 +0000] [607593] [INFO] 10.100.1.109:2818 GET /api/chat/stream/1177 1.1 200 298 9243
+2026-08-03 20:30:23,424 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:30:28 +0000] [607593] [INFO] 10.100.1.109:9576 GET /api/chat/stream/1177 1.1 200 304 20110
+2026-08-03 20:30:30,807 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+[2026-08-03 20:30:30 +0000] [607593] [INFO] 10.100.1.109:9576 GET /api/chat/stream/1177 1.1 200 404 7932
+[2026-08-03 20:30:31 +0000] [607593] [INFO] 10.100.1.109:1438 GET /api/chat/stream/1177 1.1 200 492 554438
+[2026-08-03 20:30:33 +0000] [607593] [INFO] 10.100.1.109:1438 GET /api/chat/stream/1177 1.1 200 664 509398
+[2026-08-03 20:30:34 +0000] [607593] [INFO] 10.100.1.109:1438 GET /api/chat/stream/1177 1.1 200 571 503193
+[2026-08-03 20:30:36 +0000] [607593] [INFO] 10.100.1.109:11186 GET /api/chat/stream/1177 1.1 200 639 4207
+[2026-08-03 20:30:36 +0000] [607593] [INFO] 10.100.1.109:1438 GET /api/chat/stream/1177 1.1 200 188 3614
+2026-08-03 20:30:36,738 [INFO] httpx: HTTP Request: POST https://idm-claude.services.ai.azure.com/anthropic/v1/messages "HTTP/1.1 200 OK"
+2026-08-03 20:30:36,748 [INFO] apex-agent-worker: session 5a8afb42-bf5d-4a3d-b986-52623cac744a title set to: Largest APAG Table Row Count
+2026-08-03 20:30:36,782 [INFO] apex-agent-worker: done request 1177 (24260 in / 483 out tokens)
+[2026-08-03 20:30:37 +0000] [607593] [INFO] 10.100.1.109:1438 GET /api/chat/stream/1177 1.1 200 1207 10298
+[2026-08-03 20:31:40 +0000] [607593] [INFO] 127.0.0.1:59006 GET /api/health 1.1 200 51 575

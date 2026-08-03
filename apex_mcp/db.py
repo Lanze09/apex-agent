@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import threading
 import time
 from typing import Optional
@@ -26,6 +27,34 @@ from dotenv import load_dotenv
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+# The pool authenticates as DB_APEX_USER (an ADB admin), but the APEX workspace,
+# all application data (IDM app 1000, DQA, …) and this project's own APAG_*
+# backing tables live in the *workspace* schema below — NOT in the admin schema.
+# Pin it as the session default so unqualified object references in ad-hoc
+# queries resolve against the workspace schema instead of the admin schema.
+# Internal SQL is already explicitly CC_CONVERSION.-qualified and is unaffected.
+_APP_SCHEMA = (os.getenv("DB_APP_SCHEMA", "CC_CONVERSION") or "").strip()
+# Identifier guard — CURRENT_SCHEMA takes no bind variable, so the name is
+# concatenated; only accept a plain Oracle identifier so a stray env value can
+# never inject SQL.
+_SCHEMA_OK = bool(re.match(r"^[A-Za-z][A-Za-z0-9_$#]*$", _APP_SCHEMA))
+
+
+def _init_session(connection, requested_tag):
+    """Pool session_callback — pin CURRENT_SCHEMA to the workspace schema.
+
+    Runs on every connection acquire (cheap, idempotent single ALTER SESSION).
+    Guarded so a bad/empty schema name can never break connection handout.
+    """
+    if not (_APP_SCHEMA and _SCHEMA_OK):
+        return
+    try:
+        with connection.cursor() as cur:
+            cur.execute("ALTER SESSION SET CURRENT_SCHEMA = " + _APP_SCHEMA)
+    except Exception as e:  # never let a schema-pin failure break acquire
+        logger.warning("CURRENT_SCHEMA pin to %s failed: %s", _APP_SCHEMA, e)
+
 
 # Oracle error codes classified as transient connection failures that are safe
 # to retry after re-establishing the connection. DPY-6005 (python-oracledb's
@@ -136,8 +165,12 @@ class Database:
                 wait_timeout=10000,
                 max_lifetime_session=1800,
                 ping_interval=60,
+                session_callback=_init_session,
             )
-            logger.info("APEX Database connection pool initialized")
+            logger.info(
+                "APEX Database connection pool initialized (CURRENT_SCHEMA=%s)",
+                _APP_SCHEMA if _SCHEMA_OK else "<admin default>",
+            )
         except Exception as e:
             logger.error(f"Failed to initialize APEX connection pool: {e}")
             raise

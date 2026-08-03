@@ -511,8 +511,10 @@ TOOL_SCHEMAS: list[dict] = [
     {
         "name": "read_file",
         "description": (
-            "Read the text content of a file in the session work-area. "
-            "Returns the content inline if the file is ≤2 MB; returns a download URL otherwise."
+            "Read a text file in the session work-area. For LARGE files, read a window "
+            "with offset/limit instead of the whole file — this keeps your context small. "
+            "With no offset/limit, only the head of a long file is returned (with a truncated flag). "
+            "Use search_file first to find the line you want, then read around it."
         ),
         "input_schema": {
             "type": "object",
@@ -521,8 +523,142 @@ TOOL_SCHEMAS: list[dict] = [
                     "type": "string",
                     "description": "Relative path within the session folder, e.g. 'scratch/notes.md'.",
                 },
+                "offset": {
+                    "type": "integer",
+                    "description": "1-based first line to return. Default 1 (start of file).",
+                    "default": 0,
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Number of lines to return. Default ~400. Use a window for big files.",
+                    "default": 0,
+                },
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "search_file",
+        "description": (
+            "Grep for a pattern inside a work-area file, or recursively in a folder. Returns "
+            "ONLY the matching lines with their line numbers — never the whole file. This is how "
+            "you locate the spot to change in a huge extracted file without loading it into context. "
+            "Then read_file(offset,limit) around the hit and edit_file to change it."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string",
+                         "description": "File or folder (searched recursively), e.g. 'scratch/pkg.sql' or 'scratch'."},
+                "pattern": {"type": "string",
+                            "description": "Text to find. Literal substring unless regex=true."},
+                "regex": {"type": "boolean", "description": "Treat pattern as a regex. Default false.",
+                          "default": False},
+                "ignore_case": {"type": "boolean", "description": "Case-insensitive. Default true.",
+                                "default": True},
+                "context": {"type": "integer",
+                            "description": "Lines of surrounding context to include per match. Default 0.",
+                            "default": 0},
+                "max_matches": {"type": "integer", "description": "Cap on matches returned. Default 200.",
+                                "default": 200},
+            },
+            "required": ["path", "pattern"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": (
+            "Apply an exact find-and-replace to a work-area file, SERVER-SIDE. Only the small "
+            "old_string/new_string cross your context — never the file itself — so you can modify a "
+            "42,000-line package by carrying just the diff. old_string must match EXACTLY (whitespace "
+            "included) and be UNIQUE unless replace_all=true. Ideal for editing large extracted source, "
+            "then copy the result to generated/ as the deliverable."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "Relative path of the file to edit."},
+                "old_string": {"type": "string",
+                               "description": "Exact text to replace (include enough surrounding lines to be unique)."},
+                "new_string": {"type": "string", "description": "Replacement text."},
+                "replace_all": {"type": "boolean",
+                                "description": "Replace every occurrence. Default false (requires a unique match).",
+                                "default": False},
+            },
+            "required": ["path", "old_string", "new_string"],
+        },
+    },
+    {
+        "name": "export_query_to_file",
+        "description": (
+            "Run a SELECT/WITH and stream its output STRAIGHT to a work-area file, server-side. "
+            "The result set never passes through your context — only metadata + an 800-char preview "
+            "come back. Use this for large extractions (big query dumps, source pulls) that would "
+            "otherwise blow the context window. For a single column of source lines, the column's TEXT "
+            "already carries newlines, so leave separator empty."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "sql": {"type": "string", "description": "A SELECT or WITH query (read-only)."},
+                "filename": {"type": "string", "description": "Target filename, e.g. 'big_dump.sql' or 'rows.csv'."},
+                "folder": {"type": "string", "enum": ["scratch", "generated", "input"],
+                           "description": "Destination folder. Default 'scratch' for working files.",
+                           "default": "scratch"},
+                "column": {"type": "string",
+                           "description": "Which result column to write. Default: the first column."},
+                "separator": {"type": "string",
+                              "description": "Text placed between row values. Default '' (for source lines). Use '\\n' for one value per line."},
+                "header": {"type": "string", "description": "Optional text written once at the top."},
+            },
+            "required": ["sql", "filename"],
+        },
+    },
+    {
+        "name": "export_db_source",
+        "description": (
+            "Assemble an installable .sql for a stored PL/SQL object (PACKAGE, PACKAGE BODY, FUNCTION, "
+            "PROCEDURE, TRIGGER, TYPE) from ALL_SOURCE, server-side. Stitches spec+body, prefixes "
+            "CREATE OR REPLACE, terminates with '/'. Byte-faithful to compiled source, and even a "
+            "42,000-line body costs almost nothing in context — only metadata + preview return. This is "
+            "the RIGHT tool when the user asks to see/extract/modify a large database package."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "object_name": {"type": "string", "description": "Object name, e.g. 'CC_INT_CONVERSION_PKG'."},
+                "object_type": {"type": "string",
+                                "enum": ["PACKAGE", "PACKAGE BODY", "FUNCTION", "PROCEDURE", "TRIGGER", "TYPE", "TYPE BODY"],
+                                "description": "Object type. 'PACKAGE' pulls spec+body by default.",
+                                "default": "PACKAGE"},
+                "owner": {"type": "string",
+                          "description": "Schema owner. Default the workspace schema (CC_CONVERSION). Cross-schema objects live under their true owner."},
+                "filename": {"type": "string", "description": "Optional target filename. Default '<object>.sql'."},
+                "folder": {"type": "string", "enum": ["scratch", "generated", "input"],
+                           "description": "Destination folder. Default 'scratch'.", "default": "scratch"},
+                "include_spec": {"type": "boolean", "description": "Include the PACKAGE spec. Default true.",
+                                 "default": True},
+                "include_body": {"type": "boolean", "description": "Include the PACKAGE BODY. Default true.",
+                                 "default": True},
+            },
+            "required": ["object_name"],
+        },
+    },
+    {
+        "name": "copy_file",
+        "description": (
+            "Copy a file (or folder) into another folder within the session work-area, server-side. "
+            "Use this to promote a finished working file from 'scratch' to 'generated' as the "
+            "deliverable — the content is copied on the server, so a huge file never passes through "
+            "your context."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "src": {"type": "string", "description": "Source file path, e.g. 'scratch/pkg.sql'."},
+                "dest_dir": {"type": "string", "description": "Destination folder, e.g. 'generated'."},
+            },
+            "required": ["src", "dest_dir"],
         },
     },
     {
@@ -563,6 +699,25 @@ TOOL_SCHEMAS: list[dict] = [
                 },
             },
             "required": ["path"],
+        },
+    },
+    {
+        "name": "check_syntax",
+        "description": (
+            "Validate the syntax of code you produced — a chat snippet OR a file's contents. "
+            "Languages: javascript, python, json, sql, plsql. SQL SELECT/WITH and anonymous PL/SQL "
+            "blocks are parsed by Oracle itself (real syntactic + semantic check, never executed); "
+            "CREATE/DDL gets a structural check (balanced parens/quotes/BEGIN..END) since compiling it "
+            "would create the object. Run this on ANY code before you present it, and fix what it flags."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "code": {"type": "string", "description": "The code to validate."},
+                "language": {"type": "string", "enum": ["javascript", "python", "json", "sql", "plsql"],
+                             "description": "Language of the code."},
+            },
+            "required": ["code", "language"],
         },
     },
     {
@@ -824,7 +979,51 @@ def dispatch(name: str, args: dict, *, session_id: str = "") -> Any:
             return _ft.list_directory(session_id, args.get("path", ""))
         case "read_file":
             import file_tools as _ft
-            return _ft.read_file(session_id, args["path"])
+            return _ft.read_file(
+                session_id, args["path"],
+                offset=args.get("offset", 0), limit=args.get("limit", 0),
+            )
+        case "search_file":
+            import file_tools as _ft
+            return _ft.search_file(
+                session_id, args["path"], args["pattern"],
+                regex=args.get("regex", False),
+                ignore_case=args.get("ignore_case", True),
+                max_matches=args.get("max_matches", 200),
+                context=args.get("context", 0),
+            )
+        case "edit_file":
+            import file_tools as _ft
+            return _ft.edit_file(
+                session_id, args["path"], args["old_string"], args["new_string"],
+                replace_all=args.get("replace_all", False),
+            )
+        case "export_query_to_file":
+            import db_export as _dx
+            return _dx.export_query_to_file(
+                session_id, args["sql"], args["filename"],
+                folder=args.get("folder", "scratch"),
+                column=args.get("column"),
+                separator=args.get("separator", ""),
+                header=args.get("header"),
+            )
+        case "export_db_source":
+            import db_export as _dx
+            return _dx.export_db_source(
+                session_id, args["object_name"],
+                object_type=args.get("object_type", "PACKAGE"),
+                owner=args.get("owner"),
+                filename=args.get("filename"),
+                folder=args.get("folder", "scratch"),
+                include_spec=args.get("include_spec", True),
+                include_body=args.get("include_body", True),
+            )
+        case "copy_file":
+            import file_tools as _ft
+            return _ft.copy_path(session_id, args["src"], args["dest_dir"])
+        case "check_syntax":
+            import code_check as _cc
+            return _cc.check_syntax(args["code"], args["language"])
         case "write_file":
             import file_tools as _ft
             return _ft.write_file(

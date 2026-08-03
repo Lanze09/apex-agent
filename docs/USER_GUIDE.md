@@ -1,7 +1,7 @@
 # Apex Agent — User Guide
 
-**Version:** 1.0.1  
-**Last Updated:** July 30, 2026  
+**Version:** 1.1.1  
+**Last Updated:** August 3, 2026  
 **Built by:** Lanze Avellanoza at Accenture  
 
 ---
@@ -14,12 +14,13 @@
 4. [Asking Good Questions](#4-asking-good-questions)
 5. [Context Selection](#5-context-selection)
 6. [Attaching Files](#6-attaching-files)
-7. [Session Management](#7-session-management)
-8. [Understanding the Meters](#8-understanding-the-meters)
-9. [Compacting a Session](#9-compacting-a-session)
-10. [Working with Working Copies](#10-working-with-working-copies)
-11. [Tips and Best Practices](#11-tips-and-best-practices)
-12. [Troubleshooting](#12-troubleshooting)
+7. [Working with Files](#7-working-with-files)
+8. [Session Management](#8-session-management)
+9. [Understanding the Meters](#9-understanding-the-meters)
+10. [Compacting a Session](#10-compacting-a-session)
+11. [Working with Working Copies](#11-working-with-working-copies)
+12. [Tips and Best Practices](#12-tips-and-best-practices)
+13. [Troubleshooting](#13-troubleshooting)
 
 ---
 
@@ -32,16 +33,19 @@ When you ask "What regions are on page 5 of app 1000?", Claude doesn't guess —
 ### What Apex Agent can do
 
 - Answer questions about your APEX applications (pages, regions, items, processes, LOVs, navigation)
-- Write PL/SQL packages, SQL queries, JavaScript, and CSS for APEX components
+- Write PL/SQL packages, SQL queries, JavaScript, and CSS for APEX components — following IDM coding standards
 - Explain how any part of your APEX app works
 - Create, modify, and delete APEX components — safely, via working copies
 - Query and explain your Oracle database schema
+- Generate downloadable, Accenture-branded documents on request — Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, CSV, and plain text
+- Keep a per-chat **Files** workspace where generated files, your uploads, and scratch files live — browse, organise, and download them (see Section 7)
 - Analyse screenshots and mockups you upload
 - Help debug APEX errors and performance issues
 
 ### What Apex Agent cannot do
 
 - Access the internet or external systems (it works within your Oracle ADB environment)
+- Modify your database or APEX app data — Apex Agent is **read-only against the database and APEX**, running only SELECT queries; it never changes app data. (It *can* create and manage files, but only inside its own sandboxed per-chat Files workspace — it cannot reach outside that folder or see another chat's files.)
 - Apply changes to live production apps without your explicit approval (working-copy safety)
 - Remember conversations between sessions unless they are in the active session history
 
@@ -87,7 +91,7 @@ The sidebar lists all your conversation sessions.
 |---|---|
 | **New Chat** button (top) | Creates a new empty session |
 | Session rows | Click to switch to that session |
-| Compact button (⊞) on a session row | Compress the session to save context (see Section 9) |
+| Compact button (⊞) on a session row | Compress the session to save context (see Section 10) |
 | Rename | Double-click a session title or use the edit icon to rename it |
 | Delete (🗑) | Permanently delete the session and all its messages |
 | Compact dot (●) | Indicates the session has been compacted at least once |
@@ -105,7 +109,7 @@ The top bar spans the width of the chat area and contains:
 | **Schema** dropdown | Select which database schema to use as context |
 | **WC badge** | Appears when the selected app is a Working Copy (not production) |
 | **ℹ️ button** | Opens the About modal, which includes the Tech Stack reference |
-| **Version badge** | Shows the current release (e.g. v1.0.1); click to open Release Notes |
+| **Version badge** | Shows the current release (e.g. v1.1.1); click to open Release Notes |
 
 Setting context is optional but highly recommended — see Section 5.
 
@@ -128,6 +132,7 @@ Claude's responses support full markdown formatting:
 |---|---|
 | Text area | Type your message here |
 | **Attach** button (📎) | Attach an image or file to your message |
+| **Files** button | Opens the Files workspace for the current chat — browse, upload, organise, and download files (see Section 7) |
 | **Send** button | Submit your message |
 | File preview | Appears above the input bar when a file is attached |
 
@@ -137,7 +142,7 @@ Keyboard shortcuts:
 
 ### 3.5 Meters (Top Right)
 
-Two meters show your token usage at a glance. See Section 8 for details.
+Two meters show your token usage at a glance. See Section 9 for details.
 
 ---
 
@@ -262,13 +267,79 @@ The maximum file size is **15 MB**. If you select a file larger than 15 MB, you 
 
 ---
 
-## 7. Session Management
+## 7. Working with Files
 
-### 7.1 Creating a New Session
+Apex Agent can **create files for you**, and every chat has its own **Files** workspace where those files — along with anything you upload — are stored, organised, and downloaded. This is separate from attaching files to a message (Section 6): attaching sends a file *to* Claude to read; the Files workspace is where Claude's generated files and your saved files *live*.
+
+### 7.1 Asking the Agent to Generate a Document
+
+Just ask, in plain language, for the document you want. Claude produces the file, brands it in the Accenture style, and hands it back as a one-click **download chip** inside its reply — click the chip to download.
+
+Supported output formats: **Word (.docx), PowerPoint (.pptx), Excel (.xlsx), HTML, Markdown, CSV, and plain text**.
+
+**Example prompts:**
+
+> "Generate a Word summary of the page audit we just did on app 1000."
+
+> "Build a PowerPoint on the migration set workflow, one slide per stage."
+
+> "Export these rows to Excel."
+
+> "Make a CSV of the columns in the MIGSETS table with their data types."
+
+> "Write up the troubleshooting steps as a Markdown file."
+
+The file also appears in the chat's Files workspace (under `generated/`), so you can come back to it later without scrolling through the conversation.
+
+### 7.2 The Download Chip
+
+When Claude generates a file, it shows an inline **download chip** in its reply — a small labelled button with the file name. Click it to download the file to your computer. The chip stays in the conversation history, so you can re-download a generated file at any time by scrolling back to it.
+
+### 7.3 The Files Workspace
+
+Click the **Files** button next to the message box to open the file explorer for the **current chat**. Each chat has its own workspace, organised into folders:
+
+| Folder | Contents |
+|---|---|
+| `generated/` | Files Claude created for you |
+| `input/` | Files you attached to messages (mirrored here automatically) |
+| `scratch/` | A free space for working files |
+
+Inside the explorer you can:
+
+- **Browse** the folder tree and open folders
+- **Create folders** to organise your files
+- **Rename**, **move**, **copy**, and **cut/paste** files and folders
+- **Delete** files and folders you no longer need
+- **Download** any file to your computer
+
+**Two ways to act on an item:**
+- **Right-click** a file or folder for the full menu (download, rename, move, copy, cut, paste, delete)
+- **Per-row buttons** give you the two most common actions directly: **Download** and **Delete**
+
+### 7.4 Adding Your Own Files
+
+You can put your own files into a chat's Files workspace in three ways:
+
+- **Upload button** — click **Upload** in the Files window and pick files from your computer
+- **Paste** — copy a file (or image) to your clipboard and paste it into the Files window
+- **Drag-and-drop** — drag files from your desktop straight into the Files window
+
+Drag-and-drop now also works **onto the chat itself** — dropping a file on the conversation attaches it to your next message, in addition to the paperclip picker and clipboard paste. Files you attach to a message are automatically mirrored into the chat's `input/` folder, so they are always available in the workspace too.
+
+### 7.5 Files and Deleting a Chat
+
+A chat's files belong to that chat. When you **delete a session** (Section 8), its entire Files workspace — generated files, uploads, and scratch files — is deleted along with it. Download anything you want to keep before deleting the session.
+
+---
+
+## 8. Session Management
+
+### 8.1 Creating a New Session
 
 Click **New Chat** in the sidebar. A new session starts immediately. Sessions are automatically named based on your first message — you can rename them at any time.
 
-### 7.2 Renaming a Session
+### 8.2 Renaming a Session
 
 Double-click the session title in the sidebar, or click the edit (pencil) icon that appears on hover. Type the new name and press Enter.
 
@@ -277,21 +348,21 @@ Good session names help you navigate:
 - `PKG_STAGING_LOAD refactor` (writing a package)
 - `App 1000 page audit` (review work)
 
-### 7.3 Switching Between Sessions
+### 8.3 Switching Between Sessions
 
 Click any session in the sidebar to switch to it. Your current session is preserved — you can switch back and forth at any time.
 
-### 7.4 Deleting a Session
+### 8.4 Deleting a Session
 
 Click the trash icon (🗑) on a session row. A confirmation prompt will appear. Deletion is permanent and removes all messages in the session.
 
 ---
 
-## 8. Understanding the Meters
+## 9. Understanding the Meters
 
 Two meters in the top-right corner show your token usage.
 
-### 8.1 Context Donut (Orange)
+### 9.1 Context Donut (Orange)
 
 The orange circular meter shows how much of the **current session's context window** has been used.
 
@@ -308,7 +379,7 @@ The orange circular meter shows how much of the **current session's context wind
 
 **Why it matters:** Claude's memory is limited to 200,000 tokens of conversation history. As your session grows (long conversations, large responses, many tool calls), the context fills up. When it reaches ~75% (150,000 tokens), the system will automatically compact the session to make room.
 
-### 8.2 Daily Budget Bar (Green)
+### 9.2 Daily Budget Bar (Green)
 
 The green horizontal bar shows how much of your **daily token quota** has been used.
 
@@ -325,9 +396,9 @@ The green horizontal bar shows how much of your **daily token quota** has been u
 
 ---
 
-## 9. Compacting a Session
+## 10. Compacting a Session
 
-### 9.1 What Compaction Does
+### 10.1 What Compaction Does
 
 Compaction is a way to "summarise and reset" a long session without losing the important context. When you compact:
 
@@ -342,7 +413,7 @@ Compaction is a way to "summarise and reset" a long session without losing the i
 
 The summary preserves the **facts and decisions** of your session, but not the exact wording or step-by-step back-and-forth.
 
-### 9.2 When to Compact
+### 10.2 When to Compact
 
 **Good times to compact:**
 - The context donut is above 60% and you have more work to do
@@ -353,33 +424,33 @@ The summary preserves the **facts and decisions** of your session, but not the e
 - If you may need to refer back to specific earlier messages word-for-word
 - At the very start of a session (nothing to compact yet)
 
-### 9.3 How to Compact
+### 10.3 How to Compact
 
 Click the ⊞ compact button on the session row in the sidebar. Confirm the action in the prompt that appears. Compaction takes 5–15 seconds.
 
-### 9.4 The Compact Dot Indicator
+### 10.4 The Compact Dot Indicator
 
 After compaction, a small dot (●) appears next to the session title. This is a reminder that the session has been compacted at least once, so the full original history is no longer available.
 
-### 9.5 Auto-Compact
+### 10.5 Auto-Compact
 
 If the context window reaches 75% of capacity during an active exchange, the system automatically compacts the session before processing your next message. You will notice a brief pause. This is normal — Claude will continue responding after the compaction completes.
 
 ---
 
-## 10. Working with Working Copies
+## 11. Working with Working Copies
 
-### 10.1 What is a Working Copy?
+### 11.1 What is a Working Copy?
 
 A Working Copy (WC) is a safe, isolated clone of your APEX application. When Claude makes changes to an app (adding a region, modifying a process, etc.), it works on the Working Copy first — never on your live production app.
 
 Think of it like a development branch in Git. You can inspect the changes, reject them, or approve them before they go live.
 
-### 10.2 The WC Badge
+### 11.2 The WC Badge
 
 When the selected app context is a Working Copy, a **WC** badge appears in the top bar. This is your reminder that you are working in a safe clone.
 
-### 10.3 Safe Mutation Workflow
+### 11.3 Safe Mutation Workflow
 
 When you ask Claude to make a change:
 
@@ -392,7 +463,7 @@ When you ask Claude to make a change:
 
 This means you can safely say "Add a new text item P5_NOTES to the form" without worrying about accidentally breaking something.
 
-### 10.4 Reviewing a Diff
+### 11.4 Reviewing a Diff
 
 The diff will be shown in the chat in a structured format:
 ```
@@ -405,58 +476,58 @@ Review this carefully before approving. If anything looks wrong, tell Claude wha
 
 ---
 
-## 11. Tips and Best Practices
+## 12. Tips and Best Practices
 
-### 11.1 Be Specific About App and Page Numbers
+### 12.1 Be Specific About App and Page Numbers
 
 Always include the app ID and page ID in your requests, or set them in the context selectors. This prevents Claude from asking clarifying questions.
 
 **Instead of:** "Add a button to the form"  
 **Say:** "Add a CANCEL button to the Main Form region on page 12 of app 1000, which navigates to page 10"
 
-### 11.2 Use One Session per Feature
+### 12.2 Use One Session per Feature
 
 Keep a separate session for each feature or task you are working on. This keeps your context focused, reduces clutter, and makes it easy to resume work later.
 
-### 11.3 Paste Error Messages in Full
+### 12.3 Paste Error Messages in Full
 
 When debugging, paste the complete error message including the ORA- code, the package name, the line number, and (if safe) the relevant code. The more Claude sees, the better the diagnosis.
 
-### 11.4 Ask Claude to Explain Before Doing
+### 12.4 Ask Claude to Explain Before Doing
 
 For any significant change, ask Claude to explain what it plans to do before requesting it act. This surfaces any misunderstandings before anything is changed.
 
 **Example:** "Before making any changes, explain what you would do to add a working copy of app 1000 and add a P12_STATUS item to the form."
 
-### 11.5 Use Context Selectors Consistently
+### 12.5 Use Context Selectors Consistently
 
 Set the app and page in the context selectors at the start of each session. This saves tokens (Claude doesn't need to look up the app list each time) and makes Claude's answers more targeted.
 
-### 11.6 Compact Proactively
+### 12.6 Compact Proactively
 
 Don't wait for auto-compact to trigger. If you have been working in a session for more than an hour and the context donut is above 40–50%, compact it proactively. This gives you a clean, efficient context for the rest of your work.
 
-### 11.7 Check the Diff Before Approving
+### 12.7 Check the Diff Before Approving
 
 Never approve a diff without reading it. Even simple requests can have unexpected side effects. Claude will always show you the changes before applying them — read them.
 
 ---
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
-### 12.1 Black Screen or Interface Not Loading
+### 13.1 Black Screen or Interface Not Loading
 
 **Symptom:** The page appears blank or shows a loading spinner indefinitely.
 
 **Solution:** Hard-refresh the page (`Ctrl+Shift+R` or `Cmd+Shift+R`). If the issue persists, clear your browser cache and reload.
 
-### 12.2 Session Not Loading After Click
+### 13.2 Session Not Loading After Click
 
 **Symptom:** You click a session in the sidebar but the chat area stays blank or shows the previous session.
 
 **Solution:** Start a new chat. The old session data may have been lost or corrupted. If the session contained important work, contact your administrator to check the database.
 
-### 12.3 Daily Budget Exceeded
+### 13.3 Daily Budget Exceeded
 
 **Symptom:** You see a message like "Daily token limit exceeded. Resets at midnight UTC."
 
@@ -467,7 +538,7 @@ Never approve a diff without reading it. Even simple requests can have unexpecte
 - Contact your administrator to increase your daily limit (`APAG_USER_LIMITS` table)
 - If your usage is consistently this high, ask for a limit increase
 
-### 12.4 Very Slow First Response
+### 13.4 Very Slow First Response
 
 **Symptom:** It takes more than 10 seconds to see the first token of a response.
 
@@ -478,13 +549,13 @@ Never approve a diff without reading it. Even simple requests can have unexpecte
 
 **Solution:** This is usually transient. If it persists for more than 30 seconds, try refreshing and resending. If the problem recurs consistently, notify your administrator.
 
-### 12.5 "Connection lost. Please refresh."
+### 13.5 "Connection lost. Please refresh."
 
 **Symptom:** A toast notification appears saying connection was lost.
 
 **Solution:** Refresh the page. If you were mid-session, the session is saved in the database — click the session in the sidebar to reload it.
 
-### 12.6 Response Ended Abruptly / Incomplete
+### 13.6 Response Ended Abruptly / Incomplete
 
 **Symptom:** Claude's response appears to stop in the middle of a sentence or code block.
 
@@ -492,7 +563,7 @@ Never approve a diff without reading it. Even simple requests can have unexpecte
 
 **Solution:** Ask Claude to continue: "Please continue from where you left off." If the response was code, ask for the specific section that was cut off.
 
-### 12.7 Tool Error in Response
+### 13.7 Tool Error in Response
 
 **Symptom:** Claude mentions something like "I encountered an error calling the APEX tool: [error message]."
 
@@ -503,7 +574,7 @@ Never approve a diff without reading it. Even simple requests can have unexpecte
 
 **Solution:** Verify the app ID and page ID are correct. If the issue persists, notify your administrator to check the MCP daemon status (`apex-mcp/scripts/start-daemon.sh status`).
 
-### 12.8 File Upload Fails
+### 13.8 File Upload Fails
 
 **Symptom:** After selecting a file, an error message appears.
 
