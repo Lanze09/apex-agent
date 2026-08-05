@@ -24,6 +24,7 @@ class Settings:
     max_tokens: int
     daily_token_limit: int      # max tokens (in+out) per user per day; 0 = unlimited
     compact_threshold: int      # auto-compact when last session tokens_in exceeds this
+    thinking_effort: str        # adaptive thinking effort: off | low | medium | high | max
 
     # Server
     host: str
@@ -53,6 +54,7 @@ def load() -> Settings:
         max_tokens=int(os.getenv("AGENT_MAX_TOKENS", "8192")),
         daily_token_limit=int(os.getenv("AGENT_DAILY_TOKEN_LIMIT", "1000000")),
         compact_threshold=int(os.getenv("AGENT_COMPACT_THRESHOLD", "60000")),
+        thinking_effort=os.getenv("AGENT_THINKING_EFFORT", "high"),
         host=os.getenv("AGENT_HOST", "0.0.0.0"),
         port=int(os.getenv("AGENT_PORT", "8766")),
         debug=os.getenv("AGENT_DEBUG", "0") == "1",

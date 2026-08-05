@@ -28,9 +28,13 @@ def _ts() -> str:
 
 
 def _blocks_to_dicts(content) -> list[dict]:
-    """Convert an assistant message's content blocks (SDK objects) to plain dicts so
-    the messages[] array stays JSON-serializable (for checkpointing) and valid to
-    replay on resume. Only text and tool_use blocks appear in assistant turns."""
+    """Convert assistant content blocks to plain dicts for JSON serialization.
+
+    Handles text, tool_use, and thinking blocks. Thinking blocks must be
+    included when replaying the conversation in subsequent rounds — the API
+    rejects a messages[] array that references a thinking block's signature
+    without the block itself.
+    """
     out: list[dict] = []
     for b in content:
         bt = getattr(b, "type", None)
@@ -38,6 +42,8 @@ def _blocks_to_dicts(content) -> list[dict]:
             out.append({"type": "text", "text": b.text})
         elif bt == "tool_use":
             out.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
+        elif bt == "thinking":
+            out.append({"type": "thinking", "thinking": b.thinking, "signature": b.signature})
     return out
 
 
@@ -185,77 +191,127 @@ async def stream_response(
     if resume_note:
         system_prompt += "\n\n" + resume_note
 
+    # Thinking is adaptive: the model only generates thinking tokens when it
+    # determines the question warrants it. Non-streaming is required on this
+    # Azure Foundry endpoint — streaming returns 0 thinking_tokens regardless
+    # of the effort level. We fake-stream text back in small chunks so the
+    # UI behaves identically to the streaming path.
+    _effort = _s.settings.thinking_effort or "off"
+    _use_thinking = _effort != "off"
+    _CHUNK = 8  # chars per fake-stream chunk
+
     # Agentic loop — may run multiple rounds when tools are called.
     while True:
-        # Non-streaming for tool rounds; streaming only on the final text round.
-        # We use streaming on every round and detect stop_reason from events.
         full_text = ""
         tool_uses: list[dict] = []
         stop_reason: str = ""
+        _final_content: list = []  # populated by whichever path runs
 
-        try:
-            with client.messages.stream(
-                model=_s.settings.model,
-                max_tokens=_s.settings.max_tokens,
-                system=system_prompt,
-                messages=messages,
-                tools=TOOL_SCHEMAS,
-            ) as stream:
-                _cancelled = False
-                _cancel_ev = 0
-                for event in stream:
-                    # Poll cancel_flag every 20 events so stop takes effect
-                    # within ~0.5 s of the user clicking the button.
-                    _cancel_ev += 1
-                    if _cancel_ev % 20 == 0 and check_cancel:
-                        if await asyncio.to_thread(check_cancel):
-                            _cancelled = True
-                            break
+        if _use_thinking:
+            # ── Non-streaming path (extended thinking) ─────────────────────
+            yield _sse("thinking_start", {})
+            try:
+                resp = await asyncio.to_thread(
+                    client.messages.create,
+                    model=_s.settings.model,
+                    max_tokens=_s.settings.max_tokens,
+                    system=system_prompt,
+                    messages=messages,
+                    tools=TOOL_SCHEMAS,
+                    thinking={"type": "adaptive"},
+                    output_config={"effort": _effort},
+                )
+            except anthropic.APIError as exc:
+                logger.error("Claude API error (thinking): %s", exc)
+                yield _sse("error", {"message": str(exc)})
+                return
 
-                    if event.type == "content_block_delta":
-                        delta = event.delta
-                        if hasattr(delta, "text"):
-                            full_text += delta.text
-                            accumulated_text += delta.text
-                            yield _sse("text_delta", {"text": delta.text})
+            stop_reason = resp.stop_reason or ""
+            input_tokens = resp.usage.input_tokens
+            output_tokens = resp.usage.output_tokens
+            _final_content = resp.content
 
-                    elif event.type == "content_block_stop":
-                        pass  # handled via message_stop
+            thinking_tokens = 0
+            try:
+                thinking_tokens = resp.usage.output_tokens_details.thinking_tokens or 0
+            except AttributeError:
+                pass
+            if thinking_tokens:
+                logger.info("thinking: effort=%s thinking_tokens=%d", _effort, thinking_tokens)
 
-                    elif event.type == "message_delta":
-                        stop_reason = getattr(event.delta, "stop_reason", "") or ""
+            for block in resp.content:
+                if block.type == "text":
+                    full_text = block.text
+                    accumulated_text += block.text
+                    # Fake-stream text in small chunks so the UI renders live
+                    for i in range(0, len(block.text), _CHUNK):
+                        yield _sse("text_delta", {"text": block.text[i:i + _CHUNK]})
+                elif block.type == "tool_use":
+                    tool_uses.append({"id": block.id, "name": block.name, "input": block.input})
 
-                    elif event.type == "message_stop":
-                        pass
-
-                if _cancelled:
-                    # Stream closed early — skip get_final_message to avoid SDK error
-                    pass
-                else:
-                    # Collect tool_use blocks from the final message
-                    final_msg = stream.get_final_message()
-                    stop_reason = final_msg.stop_reason or ""
-                    input_tokens = final_msg.usage.input_tokens
-                    output_tokens = final_msg.usage.output_tokens
-
-                    for block in final_msg.content:
-                        if block.type == "tool_use":
-                            tool_uses.append({
-                                "id": block.id,
-                                "name": block.name,
-                                "input": block.input,
-                            })
-
-            if _cancelled:
+            # Check cancel after the (potentially long) thinking call
+            if check_cancel and await asyncio.to_thread(check_cancel):
                 yield _sse("cancelled", {})
                 return
 
-        except anthropic.APIError as exc:
-            logger.error("Claude API error: %s", exc)
-            yield _sse("error", {"message": str(exc)})
-            return
+        else:
+            # ── Streaming path (no extended thinking) ──────────────────────
+            try:
+                with client.messages.stream(
+                    model=_s.settings.model,
+                    max_tokens=_s.settings.max_tokens,
+                    system=system_prompt,
+                    messages=messages,
+                    tools=TOOL_SCHEMAS,
+                ) as stream:
+                    _cancelled = False
+                    _cancel_ev = 0
+                    for event in stream:
+                        # Poll cancel_flag every 20 events so stop takes effect
+                        # within ~0.5 s of the user clicking the button.
+                        _cancel_ev += 1
+                        if _cancel_ev % 20 == 0 and check_cancel:
+                            if await asyncio.to_thread(check_cancel):
+                                _cancelled = True
+                                break
 
-        # Emit usage
+                        if event.type == "content_block_delta":
+                            delta = event.delta
+                            if hasattr(delta, "text"):
+                                full_text += delta.text
+                                accumulated_text += delta.text
+                                yield _sse("text_delta", {"text": delta.text})
+
+                        elif event.type == "message_delta":
+                            stop_reason = getattr(event.delta, "stop_reason", "") or ""
+
+                    if _cancelled:
+                        pass
+                    else:
+                        final_msg = stream.get_final_message()
+                        stop_reason = final_msg.stop_reason or ""
+                        input_tokens = final_msg.usage.input_tokens
+                        output_tokens = final_msg.usage.output_tokens
+                        _final_content = final_msg.content
+
+                        for block in final_msg.content:
+                            if block.type == "tool_use":
+                                tool_uses.append({
+                                    "id": block.id,
+                                    "name": block.name,
+                                    "input": block.input,
+                                })
+
+                if _cancelled:
+                    yield _sse("cancelled", {})
+                    return
+
+            except anthropic.APIError as exc:
+                logger.error("Claude API error: %s", exc)
+                yield _sse("error", {"message": str(exc)})
+                return
+
+        # Emit usage (both paths)
         yield _sse("usage", {"input_tokens": input_tokens, "output_tokens": output_tokens})
 
         if stop_reason == "tool_use" and tool_uses:
@@ -300,8 +356,8 @@ async def stream_response(
                     except Exception:
                         logger.debug("on_step callback failed", exc_info=True)
 
-            # Append assistant turn (tool_use blocks, as dicts) + tool results to messages
-            messages.append({"role": "assistant", "content": _blocks_to_dicts(final_msg.content)})
+            # Append assistant turn (with thinking blocks if any) + tool results
+            messages.append({"role": "assistant", "content": _blocks_to_dicts(_final_content)})
             messages.append({"role": "user", "content": tool_results})
 
             # Checkpoint at this clean boundary (best-effort): the turn can resume from here
