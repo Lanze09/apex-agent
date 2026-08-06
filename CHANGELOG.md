@@ -1,5 +1,13 @@
 # Apex Agent — Changelog
 
+## v1.3.2 — August 5, 2026
+
+### Fixed
+- **Auto-scroll for tool chips and Extreme Thinking** — tool chips and the Extreme Thinking badge now snap the view to the bottom when they appear, matching the scroll-follow behaviour of streaming text; the post-append distance check was failing because these elements add height in a single DOM operation (larger than the 80 px threshold); scrolling up still disables auto-scroll as before
+- **Extreme Thinking indicator JS syntax error** — missing `+` operators between CSS string literals in the v1.3.1 patch script caused the entire chat.js to fail parsing, breaking recent-chats loading and all features introduced in v1.3.1
+
+---
+
 ## v1.3.1 — August 5, 2026
 
 ### Fixed
